@@ -175,6 +175,35 @@ def qemu_cmd(headless, qmp_port=4445, screens=None):
     return cmd
 
 
+def linux_cmd(screens=1, qmp_port=4446):
+    img = BUILD / "linux" / "kingolo-linux.img"
+    if not img.exists():
+        raise SystemExit("build/linux/kingolo-linux.img is missing. Download it from the Releases page and unpack it there, or build it (see README).")
+    code, vars_src = firmware()
+    vars_copy = BUILD / "vars-linux.fd"
+    if not vars_copy.exists():
+        shutil.copy(vars_src, vars_copy)
+    cmd = [
+        qemu_exe(), "-machine", "q35", "-m", "4096", "-smp", "4", "-cpu", "max",
+        "-accel", "whpx,kernel-irqchip=off", "-accel", "tcg",
+        "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
+        "-drive", f"if=pflash,format=raw,file={vars_copy}",
+        "-drive", f"if=virtio,format=raw,file={img}",
+        "-device", "qemu-xhci", "-device", "usb-kbd",
+        "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0,romfile=",
+        "-serial", f"file:{BUILD / 'linux' / 'serial.log'}",
+        "-qmp", f"tcp:127.0.0.1:{qmp_port},server,nowait", "-rtc", "base=localtime",
+    ]
+    if screens > 1:
+        cmd += ["-vga", "none", "-device", f"virtio-vga,id=video0,max_outputs={screens},xres=1920,yres=1080"]
+        for i in range(screens):
+            cmd += ["-device", f"virtio-tablet-pci,display=video0,head={i}"]
+        cmd += ["-display", "sdl"]
+    else:
+        cmd += ["-device", "VGA,xres=1920,yres=1080,vgamem_mb=64", "-device", "usb-tablet"]
+    return cmd
+
+
 class QMP:
     def __init__(self, port=4445, timeout=30):
         deadline = time.time() + timeout
@@ -214,10 +243,16 @@ def main():
     build()
     if not args:
         return
-    (BUILD / "serial.log").unlink(missing_ok=True)
+    try:
+        (BUILD / "serial.log").unlink(missing_ok=True)
+    except PermissionError:
+        pass
     if args[0] == "run":
         n = int(args[args.index("--screens") + 1]) if "--screens" in args else None
         subprocess.Popen(qemu_cmd(headless=False, screens=n))
+    elif args[0] == "run-linux":
+        n = int(args[args.index("--screens") + 1]) if "--screens" in args else 1
+        subprocess.Popen(linux_cmd(n))
     elif args[0] == "headless":
         subprocess.call(qemu_cmd(headless=True))
     elif args[0] == "shot":

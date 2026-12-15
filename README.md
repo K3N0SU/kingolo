@@ -262,6 +262,7 @@ sh linux/scripts/build-desktop.sh "$PWD"         # compiles the compositor
 sh linux/scripts/build-rootfs.sh "$PWD"          # Alpine + Chromium + Kingolo root filesystem
 sh linux/scripts/mkimage.sh kingolo-linux.img    # bootable GPT disk image
 python tools/qa_linux.py                         # boots it in QEMU and drives it
+python build.py run-linux                        # opens build/linux/kingolo-linux.img in a QEMU window
 ```
 
 Write `kingolo-linux.img` to a USB stick (Rufus, balenaEtcher or `dd`) and boot from it with Secure Boot off.
