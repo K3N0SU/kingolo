@@ -12,7 +12,7 @@ A desktop operating system for x86-64 PCs, written from scratch in C. Almost eve
 Grab the latest build from the [Releases page](https://github.com/K3N0SU/kingolo/releases):
 
 - `kingolo-<version>-uefi.zip` is the bare-metal edition. Unzip it onto a FAT32 USB stick and boot from it.
-- `kingolo-linux-<version>.img.zst` is Kingolo Linux. Write it to a USB stick with [balenaEtcher](https://etcher.balena.io/) or Rufus (both read `.zst` directly) and boot from it.
+- `kingolo-linux-<version>.img.xz` is Kingolo Linux. Write it to a USB stick (8 GB or larger) with [balenaEtcher](https://etcher.balena.io/) or Rufus, which both open `.xz` images directly, and boot from it.
 
 Secure Boot has to be off for both.
 
