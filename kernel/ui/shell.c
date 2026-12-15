@@ -193,16 +193,17 @@ done:
 static Rect dock_damage_rect(void);
 static int hover_on(Rect r) { return hot_area(r, rect_inset(r, -4)); }
 
-static Rect start_rect(void) { return rect(g_theme.dock_position == 0 ? W / 2 - 280 : 16, H - (g_theme.dock_position == 0 ? g_theme.dock_icon + 34 : 0) - 560 - 12, 560, 560); }
+static Rect start_rect(void) { return rect(g_theme.dock_position == 0 ? W / 2 - 280 : 16, H - (g_theme.dock_position == 0 ? g_theme.dock_icon + 34 : 0) - 476 - 12, 560, 476); }
 static Rect cc_rect(void) { return rect(W - 392, 60, 376, 520); }
-static Rect search_rect(void) { return rect(W / 2 - 320, 120, 640, 460); }
+static Rect search_rect_max(void) { return rect(W / 2 - 320, 120, 640, 460); }
+static Rect search_rect(void);
 static Rect menu_rect;
 
 static void close_popup(void)
 {
     if (popup == POP_START) ui_damage(rect_inset(start_rect(), -40));
     if (popup == POP_CC) ui_damage(rect_inset(cc_rect(), -40));
-    if (popup == POP_SEARCH) ui_damage(rect_inset(search_rect(), -40));
+    if (popup == POP_SEARCH) ui_damage(rect_inset(search_rect_max(), -40));
     if (popup == POP_MENU) ui_damage(rect_inset(menu_rect, -40));
     popup = POP_NONE;
 }
@@ -219,7 +220,7 @@ void shell_toggle_cc(void) { if (popup == POP_CC) close_popup(); else open_popup
 
 #define BAR_H 44
 static Rect bar_rect(void) { return g_theme.bar_style == 1 ? rect(0, 0, W, BAR_H + 6) : rect(10, 6, W - 20, BAR_H); }
-static const char *bar_items[] = { "Home", "Apps", "Files", "Settings" };
+static const char *bar_items[] = { "Desktop", "Apps", "Files", "Settings" };
 static const char *bar_label(int i) { return bar_items[i]; }
 static const char *bar_app_name(void)
 {
@@ -232,12 +233,17 @@ static const char *bar_app_name(void)
     snprintf(t, sizeof t, "%.24s", f->title);
     return t;
 }
+static int bar_shown(int i)
+{
+    const char *app = bar_app_name();
+    return !app || strcmp(app, bar_label(i));
+}
 static Rect bar_item_rect(int i)
 {
     int x = 74;
     const char *app = bar_app_name();
     if (app) x += text_width(&font_semi14, app) + 30;
-    for (int k = 0; k < i; k++) x += text_width(&font_semi14, bar_label(k)) + 34;
+    for (int k = 0; k < i; k++) if (bar_shown(k)) x += text_width(&font_semi14, bar_label(k)) + 34;
     return rect(x - 12, 12, text_width(&font_semi14, bar_label(i)) + 24, 32);
 }
 static Rect bar_search_rect(void) { return rect(W / 2 - 230, 12, 460, 32); }
@@ -342,6 +348,7 @@ static void draw_bar(Canvas *c)
     }
     icon_draw(c, "logo", rect(26, 15, 26, 26));
     for (int i = 0; i < 4; i++) {
+        if (!bar_shown(i)) continue;
         Rect r = bar_item_rect(i);
         int hot = hover_on(r);
         if (hot) gfx_rrect(c, r, 9, RGBA(255, 255, 255, 26));
@@ -544,9 +551,9 @@ static Rect start_pin(Rect m, int i)
     return rect(m.x + 186 + (i % cols) * cw, m.y + 112 + (i / cols) * ch, cw - 6, ch - 6);
 }
 static Rect start_power(Rect m) { return rect(m.x + m.w - 52, m.y + 22, 34, 34); }
-static Rect start_shutdown(Rect m) { return rect(m.x + 16, m.y + m.h - 58, 150, 42); }
-static Rect start_reboot(Rect m) { return rect(m.x + 186, m.y + m.h - 58, 150, 42); }
-static Rect start_lock(Rect m) { return rect(m.x + 356, m.y + m.h - 58, 120, 42); }
+static Rect start_shutdown(Rect m) { return rect(m.x + 16, m.y + m.h - 58, 168, 42); }
+static Rect start_reboot(Rect m) { return rect(m.x + 196, m.y + m.h - 58, 168, 42); }
+static Rect start_lock(Rect m) { return rect(m.x + 376, m.y + m.h - 58, 168, 42); }
 
 static void power_off(void) { plat_power_off(); }
 static void reboot(void) { plat_reboot(); }
@@ -576,7 +583,7 @@ static void draw_start(Canvas *c)
 
     if (start_tab == 4) {
         gfx_text(c, &font_semi16, m.x + 190, m.y + 110, "Power", g_theme.text);
-        gfx_text(c, &font_ui13, m.x + 190, m.y + 136, "Uptime, then the usual choices.", g_theme.subtext);
+        gfx_text(c, &font_ui13, m.x + 190, m.y + 136, "Time since this boot", g_theme.subtext);
         char up[64];
         uint64_t s = time_ms() / 1000;
         snprintf(up, sizeof up, "Up %llu h %02llu m %02llu s", s / 3600, s / 60 % 60, s % 60);
@@ -667,23 +674,27 @@ static void draw_cc(Canvas *c)
     }
     Rect card = rect(m.x + 18, m.y + 300, m.w - 36, 92);
     gfx_rrect(c, card, 14, RGBA(255, 255, 255, 18));
-    icon_draw(c, "script", rect(card.x + 14, card.y + 18, 54, 54));
     if (script_widget_count() > 0) {
+        icon_draw(c, "script", rect(card.x + 14, card.y + 18, 54, 54));
         gfx_text(c, &font_semi14, card.x + 82, card.y + 36, script_widget_title(0), g_theme.text);
         gfx_text(c, &font_ui13, card.x + 82, card.y + 60, script_widget_text(0), g_theme.subtext);
     } else {
-        gfx_text(c, &font_semi14, card.x + 82, card.y + 36, "No script widgets", g_theme.text);
-        gfx_text(c, &font_ui13, card.x + 82, card.y + 60, "widget(\"Title\", fn() { ... }) in shell.rk", g_theme.subtext);
+        char net[32];
+        int kind = plat_network(net, sizeof net);
+        icon_draw(c, "web", rect(card.x + 14, card.y + 18, 54, 54));
+        gfx_text(c, &font_semi14, card.x + 82, card.y + 36, kind ? net : "Network", g_theme.text);
+        gfx_text(c, &font_ui13, card.x + 82, card.y + 60, kind ? "Connected" : "Not connected", g_theme.subtext);
     }
     Rect upd = rect(m.x + 18, m.y + 404, m.w - 36, 96);
     gfx_rrect(c, upd, 14, RGBA(255, 255, 255, 18));
-    gfx_circle(c, upd.x + 40, upd.y + 48, 18, color_alpha(g_theme.accent, .3f));
-    gfx_line(c, upd.x + 32, upd.y + 48, upd.x + 38, upd.y + 54, 2.4f, g_theme.accent);
-    gfx_line(c, upd.x + 38, upd.y + 54, upd.x + 49, upd.y + 41, 2.4f, g_theme.accent);
-    gfx_text(c, &font_semi14, upd.x + 74, upd.y + 40, "Kingolo " KINGOLO_VERSION, g_theme.text);
-    gfx_text(c, &font_ui13, upd.x + 74, upd.y + 62, "Config: /config/shell.rk", g_theme.subtext);
-    Rect rl = rect(upd.x + upd.w - 96, upd.y + 30, 82, 34);
-    ui_button(c, rl, "Reload", 0, hover_on(rl));
+    icon_draw(c, "about", rect(upd.x + 14, upd.y + 21, 54, 54));
+    char up[48];
+    uint64_t s = time_ms() / 1000;
+    snprintf(up, sizeof up, "Up %llu h %02llu m", (unsigned long long)(s / 3600), (unsigned long long)(s / 60 % 60));
+    gfx_text(c, &font_semi14, upd.x + 82, upd.y + 42, "Kingolo " KINGOLO_VERSION, g_theme.text);
+    gfx_text(c, &font_ui13, upd.x + 82, upd.y + 64, up, g_theme.subtext);
+    Rect rl = rect(upd.x + upd.w - 104, upd.y + 31, 90, 34);
+    ui_button(c, rl, "Settings", 0, hover_on(rl));
 }
 
 static void cc_slide(int i, int x)
@@ -720,9 +731,9 @@ static int cc_click(int x, int y)
             return 1;
         }
     Rect upd = rect(m.x + 18, m.y + 404, m.w - 36, 96);
-    if (rect_contains(rect(upd.x + upd.w - 96, upd.y + 30, 82, 34), x, y)) {
+    if (rect_contains(rect(upd.x + upd.w - 104, upd.y + 31, 90, 34), x, y)) {
         close_popup();
-        script_reload();
+        app_launch("settings");
     }
     return 1;
 }
@@ -785,7 +796,7 @@ static void search_update(void)
         }
     }
     if (qlen && query[0] != '=') search_files("/", 0);
-    ui_damage(rect_inset(search_rect(), -40));
+    ui_damage(rect_inset(search_rect_max(), -40));
 }
 
 void shell_open_search(void)
@@ -794,6 +805,14 @@ void shell_open_search(void)
     qlen = 0;
     query[0] = 0;
     search_update();
+}
+
+static Rect search_rect(void)
+{
+    Rect m = search_rect_max();
+    int h = 86 + (eval_out[0] ? 66 : 0) + MIN(nhits, 7) * 48;
+    m.h = MIN(m.h, MAX(86, h + (nhits || eval_out[0] ? 8 : 0)));
+    return m;
 }
 
 static void draw_search(Canvas *c)
@@ -836,7 +855,7 @@ static int search_hit_index(int x, int y)
     return i < nhits ? i : -1;
 }
 
-static const char *menu_items[] = { "Open Terminal", "New note", "Shuffle wallpaper", "Settings", "Edit shell.rk", "Reload config" };
+static const char *menu_items[] = { "Open Terminal", "New note", "New wallpaper", "Settings", "Edit desktop script", "Reload desktop script" };
 #define MENU_N 6
 
 static void draw_menu(Canvas *c)
@@ -1157,7 +1176,7 @@ static int bar_click(int x, int y)
     if (!rect_contains(bar_rect(), x, y)) return 0;
     if (x < 66) { shell_toggle_start(); return 1; }
     for (int i = 0; i < 4; i++)
-        if (rect_contains(bar_item_rect(i), x, y)) {
+        if (bar_shown(i) && rect_contains(bar_item_rect(i), x, y)) {
             close_popup();
             if (i == 0) {
                 for (int k = 0; k < wm_count(); k++)

@@ -43,7 +43,7 @@ enum {
     ID_WP_PEAK = 300, ID_WP_AURORA, ID_WP_SOLID, ID_WP_IMAGE, ID_SHUFFLE, ID_NIGHT,
     ID_W_RING, ID_W_RANGES, ID_W_MOUNTAIN, ID_W_FOREST, ID_W_LAKE,
     ID_W_RINGSIZE, ID_W_RINGY, ID_W_STARS, ID_W_CLOUDS, ID_W_HORIZON, ID_W_HEIGHT, ID_W_SNOW, ID_W_TREES, ID_W_VIG, ID_W_DIM, ID_W_TINT, ID_W_ANGLE,
-    ID_W_FIT, ID_IMG = 350,
+    ID_W_FIT, ID_WP_FLOW, ID_IMG = 350,
     ID_DOCK_B = 400, ID_DOCK_L, ID_DOCK_R, ID_ICONS, ID_PERF, ID_24H, ID_SECS, ID_ANIM,
     ID_EDIT = 500, ID_RELOAD, ID_RESET, ID_COLRESET,
     ID_COLOR = 600,
@@ -173,10 +173,11 @@ static int layout(Settings *s, Rect r, Control *c)
         WallParams *wp = &t->wall;
         int peak = !strcmp(wp->style, "peak"), grad = !strcmp(wp->style, "gradient") || !strcmp(wp->style, "solid");
         ROW("Style");
-        ADD(C_CHOICE, ID_WP_PEAK, rect(x, y, 104, 36), "Landscape", peak);
-        ADD(C_CHOICE, ID_WP_AURORA, rect(x + 112, y, 104, 36), "Aurora", !strcmp(wp->style, "aurora"));
-        ADD(C_CHOICE, ID_WP_SOLID, rect(x + 224, y, 104, 36), "Gradient", grad);
-        ADD(C_CHOICE, ID_WP_IMAGE, rect(x + 336, y, 104, 36), "Image", !strcmp(wp->style, "image"));
+        ADD(C_CHOICE, ID_WP_FLOW, rect(x, y, 104, 36), "Flow", !strcmp(wp->style, "flow"));
+        ADD(C_CHOICE, ID_WP_PEAK, rect(x + 112, y, 104, 36), "Landscape", peak);
+        ADD(C_CHOICE, ID_WP_AURORA, rect(x + 224, y, 104, 36), "Aurora", !strcmp(wp->style, "aurora"));
+        ADD(C_CHOICE, ID_WP_SOLID, rect(x + 336, y, 104, 36), "Gradient", grad);
+        ADD(C_CHOICE, ID_WP_IMAGE, rect(x + 448, y, 104, 36), "Image", !strcmp(wp->style, "image"));
         y += 50;
         ADD(C_BUTTON, ID_SHUFFLE, rect(x, y, 170, 34), "Shuffle variation", 0); y += 54;
         if (!strcmp(wp->style, "image")) {
@@ -211,8 +212,8 @@ static int layout(Settings *s, Rect r, Control *c)
             SL(ID_W_CLOUDS, "Clouds", wp->clouds / 2);
         }
         if (grad) SL(ID_W_ANGLE, "Gradient angle", wp->grad_angle / 360.f);
+        if (peak || !strcmp(wp->style, "aurora")) SL(ID_W_STARS, "Stars", wp->stars / 4);
         if (strcmp(wp->style, "image")) {
-            SL(ID_W_STARS, "Stars", wp->stars / 4);
             SL(ID_W_TINT, "Accent tint", wp->tint / 2);
         }
         SL(ID_W_VIG, "Vignette", wp->vignette / 2);
@@ -458,6 +459,7 @@ static void act(int id)
         return;
     }
     switch (id) {
+    case ID_WP_FLOW: strcpy(t->wall.style, "flow"); shell_wallpaper_changed(); break;
     case ID_WP_PEAK: strcpy(t->wall.style, "peak"); shell_wallpaper_changed(); break;
     case ID_WP_AURORA: strcpy(t->wall.style, "aurora"); shell_wallpaper_changed(); break;
     case ID_WP_SOLID: strcpy(t->wall.style, "gradient"); shell_wallpaper_changed(); break;

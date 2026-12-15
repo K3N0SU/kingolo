@@ -15,7 +15,6 @@ int lock_active(void) { return locked; }
 
 void lock_engage(void)
 {
-    if (!password_is_set()) { notify("No password set", "Set one in Settings > Security first."); return; }
     locked = 1;
     elen = 0;
     entry[0] = 0;
@@ -52,6 +51,13 @@ void lock_draw(Canvas *c)
     gfx_text_center(c, &font_bold28, rect(cx - 46, c->h / 2 - 66, 92, 92), initial, RGB(255, 255, 255));
     gfx_text_center(c, &font_semi20, rect(cx - 200, c->h / 2 + 32, 400, 30), g_theme.user, g_theme.text);
 
+    if (!password_is_set()) {
+        Rect b = rect(cx - 110, c->h / 2 + 76, 220, 44);
+        gfx_rrect(c, b, 22, RGBA(255, 255, 255, 40));
+        gfx_text_center(c, &font_semi14, b, "Press Enter to unlock", g_theme.text);
+        gfx_text_center(c, &font_ui13, rect(cx - 250, b.y + b.h + 14, 500, 20), "Set a password in Settings > Security to require one", g_theme.subtext);
+        return;
+    }
     Rect f = field_rect(c);
     if (time_ms() < shake_until) f.x += (int)((shake_until - time_ms()) / 12 % 2 ? 6 : -6);
     char dots[64];
@@ -74,7 +80,7 @@ void lock_key(const Event *e)
     if (!e->down) return;
     if (time_ms() < retry_at) return;
     if (e->key == KEY_ENTER) {
-        if (password_check(entry)) {
+        if (!password_is_set() || password_check(entry)) {
             locked = 0;
             failures = 0;
             kprintf("lock: unlocked\n");
