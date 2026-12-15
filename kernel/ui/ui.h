@@ -51,6 +51,7 @@ int theme_knob_set(const char *key, const char *s, double n, int truthy, char *e
 extern const char *const theme_presets[];
 extern const char *const theme_preset_names[];
 extern const int theme_npresets;
+extern int theme_current_preset;
 int theme_preset(const char *name);
 
 extern Theme g_theme;
@@ -78,7 +79,7 @@ const AppDef *app_at(int i);
 int app_count(void);
 int app_launch(const char *id);
 
-#define MAX_PINNED 12
+#define MAX_PINNED 16
 extern char g_pinned[MAX_PINNED][16];
 extern int g_npinned;
 void pin_app(const char *id);
@@ -105,11 +106,17 @@ struct Window {
     int raw_keys;
     int snapped;
     int frameless;
+    int desk;
 };
 
 #define TITLE_H 42
 Window *wm_open(const char *title, const char *app, int w, int h, const WindowOps *ops, void *state);
 void wm_close(Window *w);
+#define WM_DESKS 4
+int wm_desk(void);
+void wm_set_desk(int d);
+void wm_move_to_desk(Window *w, int d);
+int wm_desk_windows(int d);
 void wm_focus(Window *w);
 Window *wm_focused(void);
 Window *wm_find_app(const char *app);
@@ -131,6 +138,7 @@ void wm_begin_resize(Window *w, int px, int py);
 void shell_run(void) __attribute__((noreturn));
 void shell_init(void);
 void shell_frame(void);
+int shell_bench(char *out, int n);
 void ui_damage(Rect r);
 void ui_damage_all(void);
 void notify(const char *title, const char *body);
@@ -140,6 +148,12 @@ void shell_toggle_start(void);
 void shell_toggle_cc(void);
 int screen_w(void);
 int screen_h(void);
+int desktop_w(void);
+int desktop_h(void);
+int shell_screens(Rect *out, int max);
+int shell_screen_index(int x, int y);
+Rect shell_screen_at(int x, int y);
+Rect wm_work_area_at(int x, int y);
 const Canvas *shell_backdrop(void);
 const Canvas *shell_backdrop_sharp(void);
 

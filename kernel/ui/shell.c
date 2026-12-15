@@ -17,10 +17,35 @@
 
 static Canvas *back;
 static Canvas wall, wall_blur;
-static int W, H;
+static int W, H, DW, DH;
+static Rect scr[4];
+static int nscr = 1;
 
 int screen_w(void) { return W; }
 int screen_h(void) { return H; }
+int desktop_w(void) { return DW; }
+int desktop_h(void) { return DH; }
+int shell_screens(Rect *out, int max)
+{
+    int n = MIN(nscr, max);
+    for (int i = 0; i < n; i++) out[i] = scr[i];
+    return n;
+}
+int shell_screen_index(int x, int y)
+{
+    int best = 0;
+    long bd = -1;
+    for (int i = 0; i < nscr; i++) {
+        Rect r = scr[i];
+        if (rect_contains(r, x, y)) return i;
+        int dx = x < r.x ? r.x - x : x >= r.x + r.w ? x - (r.x + r.w - 1) : 0;
+        int dy = y < r.y ? r.y - y : y >= r.y + r.h ? y - (r.y + r.h - 1) : 0;
+        long d = (long)dx * dx + (long)dy * dy;
+        if (bd < 0 || d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+Rect shell_screen_at(int x, int y) { return scr[shell_screen_index(x, y)]; }
 const Canvas *shell_backdrop(void) { return &wall_blur; }
 const Canvas *shell_backdrop_sharp(void) { return &wall; }
 
@@ -30,7 +55,7 @@ static int ndamage;
 
 void ui_damage(Rect r)
 {
-    r = rect_intersect(r, rect(0, 0, W, H));
+    r = rect_intersect(r, rect(0, 0, DW, DH));
     if (rect_empty(r)) return;
     for (int i = 0; i < ndamage; i++) {
         Rect u = rect_union(damage[i], r);
@@ -48,7 +73,7 @@ void ui_damage(Rect r)
     damage[ndamage++] = r;
 }
 
-void ui_damage_all(void) { ui_damage(rect(0, 0, W, H)); }
+void ui_damage_all(void) { ui_damage(rect(0, 0, DW, DH)); }
 
 static void apply_display_filters(Canvas *c)
 {
@@ -78,12 +103,21 @@ static void rebuild_wallpaper(void)
 {
     wall_dirty = 0;
     wall_error[0] = 0;
-    wallpaper_render(&wall, &g_theme.wall, g_theme.accent);
+    if (nscr > 1) memset(wall.px, 0, (size_t)DW * DH * 4);
+    for (int i = 0; i < nscr; i++) {
+        Canvas sub = { wall.px + (size_t)scr[i].y * wall.stride + scr[i].x, scr[i].w, scr[i].h, wall.stride, rect(0, 0, scr[i].w, scr[i].h) };
+        wallpaper_render(&sub, &g_theme.wall, g_theme.accent);
+    }
     if (wall_error[0]) notify("Couldn't use that image", wall_error);
     apply_display_filters(&wall);
-    memcpy(wall_blur.px, wall.px, (size_t)W * H * 4);
+    memcpy(wall_blur.px, wall.px, (size_t)DW * DH * 4);
     double t0 = time_msf();
-    if (g_theme.blur > 0) gfx_blur(&wall_blur, MAX(1, g_theme.blur / 3), 3);
+    if (g_theme.blur > 0)
+        for (int i = 0; i < nscr; i++) {
+            Canvas sub = { wall_blur.px + (size_t)scr[i].y * wall_blur.stride + scr[i].x, scr[i].w, scr[i].h, wall_blur.stride, rect(0, 0, scr[i].w, scr[i].h) };
+            gfx_blur(&sub, MAX(1, g_theme.blur / 3), 3);
+        }
+    gfx_backdrop_changed();
     kprintf("shell: backdrop blur %.0f ms\n", time_msf() - t0);
     ui_damage_all();
 }
@@ -159,7 +193,7 @@ done:
 static Rect dock_damage_rect(void);
 static int hover_on(Rect r) { return hot_area(r, rect_inset(r, -4)); }
 
-static Rect start_rect(void) { return rect(16, H - (g_theme.dock_position == 0 ? g_theme.dock_icon + 34 : 0) - 560 - 12, 560, 560); }
+static Rect start_rect(void) { return rect(g_theme.dock_position == 0 ? W / 2 - 280 : 16, H - (g_theme.dock_position == 0 ? g_theme.dock_icon + 34 : 0) - 560 - 12, 560, 560); }
 static Rect cc_rect(void) { return rect(W - 392, 60, 376, 520); }
 static Rect search_rect(void) { return rect(W / 2 - 320, 120, 640, 460); }
 static Rect menu_rect;
@@ -226,34 +260,86 @@ static void format_time(char *buf, size_t cap, const DateTime *t, int seconds)
 static const char *wdays[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
 static const char *months[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
 
+static int st_net = -1, st_batt, st_pct, st_chg;
+static char st_netname[24];
+static uint64_t st_polled;
+
+static void poll_status(void)
+{
+    uint64_t now = time_ms();
+    if (st_net >= 0 && now - st_polled < 2000) return;
+    st_polled = now;
+    int net = plat_network(st_netname, sizeof st_netname), pct = 0, chg = 0;
+    int batt = plat_battery(&pct, &chg);
+    if (net != st_net || batt != st_batt || pct != st_pct || chg != st_chg) {
+        st_net = net;
+        st_batt = batt;
+        st_pct = pct;
+        st_chg = chg;
+        ui_damage(rect(W - 420, 0, 420, 56));
+    }
+}
+
+static int status_width(void)
+{
+    int w = 26;
+    if (st_batt) {
+        char b[8];
+        snprintf(b, sizeof b, "%d%%", st_pct);
+        w += 38 + text_width(&font_ui12, b);
+    }
+    return w;
+}
+
 static void draw_status_icons(Canvas *c, int x, int cy)
 {
-    Color col = g_theme.text;
-    float load = (float)cpu_load();
-    for (int i = 0; i < 3; i++) {
-        int h = 5 + i * 4;
-        Color bc = load * 3 > i ? col : color_alpha(col, .35f);
-        gfx_rrect(c, rect(x + i * 6, cy + 8 - h, 4, h), 1.5f, bc);
+    Color col = g_theme.text, dim = color_alpha(g_theme.text, .35f);
+    if (st_net == 2) {
+        for (int i = 0; i < 3; i++) {
+            float rr = 4.5f + i * 4.f;
+            for (int k = 0; k < 8; k++) {
+                float a0 = -2.36f + k * 0.196f, a1 = a0 + 0.196f;
+                gfx_line(c, x + 9 + cosf(a0) * rr, cy + 6 + sinf(a0) * rr, x + 9 + cosf(a1) * rr, cy + 6 + sinf(a1) * rr, 1.7f, col);
+            }
+        }
+        gfx_circle(c, x + 9, cy + 5, 1.8f, col);
+    } else {
+        Color k = st_net ? col : dim;
+        gfx_rrect(c, rect(x + 5, cy - 7, 8, 6), 1.5f, k);
+        gfx_rrect(c, rect(x - 1, cy + 4, 7, 6), 1.5f, k);
+        gfx_rrect(c, rect(x + 12, cy + 4, 7, 6), 1.5f, k);
+        gfx_line(c, x + 9, cy - 1, x + 9, cy + 2, 1.4f, k);
+        gfx_line(c, x + 2.5f, cy + 2, x + 15.5f, cy + 2, 1.4f, k);
+        gfx_line(c, x + 2.5f, cy + 2, x + 2.5f, cy + 4, 1.4f, k);
+        gfx_line(c, x + 15.5f, cy + 2, x + 15.5f, cy + 4, 1.4f, k);
+        if (!st_net) gfx_line(c, x - 2, cy + 11, x + 20, cy - 8, 1.6f, col);
     }
-    x += 30;
-    gfx_circle(c, x + 8, cy + 1, 4, col);
-    for (int i = 0; i < 8; i++) {
-        float a = i * 3.14159f / 4;
-        gfx_line(c, x + 8 + cosf(a) * 6.5f, cy + 1 + sinf(a) * 6.5f, x + 8 + cosf(a) * 8.5f, cy + 1 + sinf(a) * 8.5f, 1.4f, col);
+    x += 26;
+    if (st_batt) {
+        char b[8];
+        snprintf(b, sizeof b, "%d%%", st_pct);
+        gfx_text(c, &font_ui12, x, cy + 5, b, col);
+        x += text_width(&font_ui12, b) + 6;
+        float f = CLAMP(st_pct / 100.f, 0.f, 1.f);
+        Color fill = st_pct <= 15 && !st_chg ? RGB(255, 69, 58) : st_chg ? RGB(48, 209, 88) : col;
+        gfx_rrect_border(c, rect(x, cy - 5, 24, 12), 3, 1.4f, col);
+        gfx_rrect(c, rect(x + 2, cy - 3, MAX(2, (int)(20 * f)), 8), 2, fill);
+        gfx_rrect(c, rect(x + 25, cy - 2, 2, 6), 1, col);
     }
-    x += 30;
-    HeapStats hs = heap_stats();
-    float used = hs.reserved ? (float)hs.used / hs.reserved : 0;
-    gfx_rrect_border(c, rect(x, cy - 5, 24, 12), 3, 1.4f, col);
-    gfx_rrect(c, rect(x + 2, cy - 3, (int)(20 * CLAMP(used, .1f, 1.f)), 8), 2, col);
-    gfx_rrect(c, rect(x + 25, cy - 2, 2, 6), 1, col);
 }
 
 static void draw_bar(Canvas *c)
 {
     Rect b = bar_rect();
     if (rect_empty(rect_intersect(c->clip, rect_inset(b, -30)))) return;
-    ui_panel(c, b, g_theme.bar_style == 1 ? 0 : 14);
+    if (g_theme.bar_style == 1 && g_theme.material == 1) {
+        for (int y = b.y; y < b.y + b.h + 14; y++) {
+            float t = (float)(y - b.y) / (b.h + 14);
+            gfx_fill(c, rect(b.x, y, b.w, 1), RGBA(0, 0, 0, (int)(64 * (1 - t) * (1 - t))));
+        }
+    } else {
+        ui_panel(c, b, g_theme.bar_style == 1 ? 0 : 14);
+    }
     icon_draw(c, "logo", rect(26, 15, 26, 26));
     for (int i = 0; i < 4; i++) {
         Rect r = bar_item_rect(i);
@@ -282,7 +368,7 @@ static void draw_bar(Canvas *c)
     int right = W - 26;
     gfx_text(c, &font_semi14, right - tw, 26, tm, g_theme.text);
     gfx_text(c, &font_ui12, right - dw, 42, dt, g_theme.subtext);
-    draw_status_icons(c, right - MAX(tw, dw) - 112, 26);
+    draw_status_icons(c, right - MAX(tw, dw) - 16 - status_width(), 26);
 }
 
 typedef struct { const char *label, *icon, *target; } DeskIcon;
@@ -290,9 +376,7 @@ static const DeskIcon desk_icons[] = {
     { "This PC", "thispc", "about" },
     { "Trash", "trash", "/trash" },
     { "Projects", "projects", "/home/projects" },
-    { "Games", "games", "snake" },
     { "Documents", "folder", "/home/documents" },
-    { "Terminal", "terminal", "terminal" },
 };
 static int desk_selected = -1;
 
@@ -340,20 +424,30 @@ static int dock_items(const char **ids, int max)
     return n;
 }
 
+static void dock_pads(int *pv, int *pe, int *gap)
+{
+    int s = g_theme.dock_icon;
+    *pv = MAX(7, s / 7);
+    *gap = MAX(6, s / 6);
+    *pe = g_theme.dock_style == 1 ? *pv + (s + 2 * *pv) / 5 : *pv;
+}
+
 static Rect dock_rect(int n)
 {
-    int s = g_theme.dock_icon, pad = 10, gap = 10;
-    int len = n * s + (n - 1) * gap + pad * 2;
-    if (g_theme.dock_position == 0) return rect((W - len) / 2, H - s - pad * 2 - 10, len, s + pad * 2);
-    int x = g_theme.dock_position == 1 ? 10 : W - s - pad * 2 - 10;
-    return rect(x, (H - len) / 2 + 20, s + pad * 2, len);
+    int s = g_theme.dock_icon, pv, pe, gap;
+    dock_pads(&pv, &pe, &gap);
+    int len = n * s + (n - 1) * gap + pe * 2;
+    if (g_theme.dock_position == 0) return rect((W - len) / 2, H - s - pv * 2 - 10, len, s + pv * 2);
+    int x = g_theme.dock_position == 1 ? 10 : W - s - pv * 2 - 10;
+    return rect(x, (H - len) / 2 + 20, s + pv * 2, len);
 }
 
 static Rect dock_slot(Rect d, int i)
 {
-    int s = g_theme.dock_icon, pad = 10, gap = 10;
-    if (g_theme.dock_position == 0) return rect(d.x + pad + i * (s + gap), d.y + pad, s, s);
-    return rect(d.x + pad, d.y + pad + i * (s + gap), s, s);
+    int s = g_theme.dock_icon, pv, pe, gap;
+    dock_pads(&pv, &pe, &gap);
+    if (g_theme.dock_position == 0) return rect(d.x + pe + i * (s + gap), d.y + pv, s, s);
+    return rect(d.x + pv, d.y + pe + i * (s + gap), s, s);
 }
 
 static void draw_start_glyph(Canvas *c, Rect r)
@@ -374,18 +468,33 @@ static void draw_dock(Canvas *c)
     Rect d = dock_rect(n);
     if (rect_empty(rect_intersect(c->clip, rect_inset(d, -40)))) return;
     int horiz = g_theme.dock_position == 0;
-    ui_panel(c, d, g_theme.dock_style == 1 ? (horiz ? d.h : d.w) / 2.f : 20);
     int over = g_theme.magnify > 0 && rect_contains(rect_inset(d, -6), hover_x, hover_y);
+    int sizes[24], extra = 0;
     for (int i = 0; i < n; i++) {
         Rect s = dock_slot(d, i);
-        int hot = hot_area(s, dock_damage_rect());
-        Rect ir = hot ? rect_inset(s, -3) : s;
-        int grow = 0;
+        sizes[i] = s.w;
         if (over) {
             float span = (s.w + 10) * 2.6f;
             float dist = fabsf((horiz ? hover_x - (s.x + s.w / 2.f) : hover_y - (s.y + s.h / 2.f))) / span;
             float f = dist < 1 ? (cosf(dist * 3.14159f) + 1) / 2 : 0;
-            int ns = (int)(s.w * (1 + g_theme.magnify * f));
+            sizes[i] = (int)(s.w * (1 + g_theme.magnify * f));
+        }
+        extra += sizes[i] - s.w;
+    }
+    Rect pd = horiz ? rect(d.x - extra / 2, d.y, d.w + extra, d.h) : rect(d.x, d.y - extra / 2, d.w, d.h + extra);
+    ui_panel(c, pd, g_theme.dock_style == 1 ? (horiz ? d.h : d.w) / 2.f : 20);
+    int cursor = 0;
+    for (int i = 0; i < n; i++) {
+        Rect s = dock_slot(d, i);
+        int shift = cursor - extra / 2 + (sizes[i] - s.w) / 2;
+        cursor += sizes[i] - s.w;
+        if (horiz) s.x += shift;
+        else s.y += shift;
+        int hot = hot_area(s, dock_damage_rect());
+        Rect ir = hot ? rect_inset(s, -3) : s;
+        int grow = 0;
+        if (over) {
+            int ns = sizes[i];
             grow = ns - s.w;
             if (horiz) ir = rect(s.x + s.w / 2 - ns / 2, s.y + s.h - ns, ns, ns);
             else if (g_theme.dock_position == 1) ir = rect(s.x, s.y + s.h / 2 - ns / 2, ns, ns);
@@ -425,7 +534,7 @@ static Rect dock_damage_rect(void)
 }
 
 static const char *nav_items[] = { "Home", "Apps", "Files", "Settings", "Power" };
-static const char *nav_icons[] = { "about", "calc", "files", "settings", "monitor" };
+static const char *nav_icons[] = { "about", "apps", "files", "settings", "power" };
 static int start_tab;
 
 static Rect start_nav(Rect m, int i) { return rect(m.x + 16, m.y + 96 + i * 48, 150, 40); }
@@ -807,13 +916,13 @@ static void draw_perf(Canvas *c)
     float temp = sensors_cpu_temp();
     if (temp >= 0) snprintf(v[2], 32, "%d C", (int)(temp + .5f));
     else snprintf(v[2], 32, "%zu KB", vfs_total_bytes() / 1024);
-    const char *lab[] = { "CPU", "Heap", temp >= 0 ? "Temp" : "Files" };
+    const char *lab[] = { "CPU", "Memory", temp >= 0 ? "Temp" : "Files" };
     const float *hh[] = { hist_cpu, hist_mem, temp >= 0 ? hist_temp : hist_fs };
     Color cols[] = { g_theme.accent, RGB(56, 189, 248), RGB(52, 211, 153) };
     for (int i = 0; i < 3; i++) {
         int y = p.y + 48 + i * 38;
         gfx_text(c, &font_ui13, p.x + 18, y + 18, lab[i], g_theme.subtext);
-        gfx_text(c, &font_semi13, p.x + 66, y + 18, v[i], g_theme.text);
+        gfx_text(c, &font_semi13, p.x + 82, y + 18, v[i], g_theme.text);
         sparkline(c, rect(p.x + 140, y + 2, p.w - 160, 22), hh[i], cols[i]);
     }
 }
@@ -859,6 +968,8 @@ static int cur_x, cur_y;
 
 static int sw_active;
 static void draw_switcher(Canvas *c);
+static double stage_ms[5];
+extern double wm_stage_ms[3];
 
 static void compose(Rect r)
 {
@@ -869,17 +980,24 @@ static void compose(Rect r)
         canvas_reset_clip(back);
         return;
     }
+    double t0 = time_msf();
     for (int y = r.y; y < r.y + r.h; y++)
         memcpy(back->px + (size_t)y * back->stride + r.x, wall.px + (size_t)y * wall.stride + r.x, (size_t)r.w * 4);
+    double t1 = time_msf();
     draw_desktop_icons(back);
     draw_perf(back);
+    double t2 = time_msf();
     wm_draw(back);
+    double t3 = time_msf();
     draw_dock(back);
+    double t4 = time_msf();
     draw_bar(back);
+    double t5 = time_msf();
+    stage_ms[0] += t1 - t0; stage_ms[1] += t2 - t1; stage_ms[2] += t3 - t2; stage_ms[3] += t4 - t3; stage_ms[4] += t5 - t4;
     if (popup == POP_START) draw_start(back);
     if (popup == POP_CC) draw_cc(back);
     if (popup == POP_SEARCH) {
-        gfx_fill(back, rect(0, 0, W, H), RGBA(0, 0, 0, 90));
+        gfx_fill(back, rect(0, 0, DW, DH), RGBA(0, 0, 0, 90));
         draw_search(back);
     }
     if (popup == POP_MENU) draw_menu(back);
@@ -889,13 +1007,116 @@ static void compose(Rect r)
     canvas_reset_clip(back);
 }
 
+static void set_hover(int x, int y);
+static double t_compose, t_present;
+static long px_composed;
+
 static void render(void)
 {
     if (wall_dirty) rebuild_wallpaper();
     if (!ndamage) return;
-    for (int i = 0; i < ndamage; i++) compose(damage[i]);
-    for (int i = 0; i < ndamage; i++) display_present(damage[i]);
+    double a = time_msf();
+    for (int i = 0; i < ndamage; i++) { compose(damage[i]); px_composed += (long)damage[i].w * damage[i].h; }
+    double b = time_msf();
+    display_present_many(damage, ndamage);
+    t_compose += b - a;
+    t_present += time_msf() - b;
     ndamage = 0;
+}
+
+typedef struct { double sum, max, comp, pres; long px; int n; } BenchStat;
+
+static void bench_step(BenchStat *s)
+{
+    t_compose = t_present = 0;
+    px_composed = 0;
+    double a = time_msf();
+    render();
+    double d = time_msf() - a;
+    s->sum += d;
+    s->comp += t_compose;
+    s->pres += t_present;
+    s->px += px_composed;
+    if (d > s->max) s->max = d;
+    s->n++;
+}
+
+static int bench_line(char *o, int n, const char *name, const BenchStat *s)
+{
+    double avg = s->n ? s->sum / s->n : 0;
+    int k = snprintf(o, (size_t)n, "%-8s avg %6.2f ms  max %6.2f ms  compose %6.2f  present %5.2f  %5ld kpx/frame  ~%d fps\n",
+                     name, avg, s->max, s->n ? s->comp / s->n : 0, s->n ? s->pres / s->n : 0,
+                     s->n ? s->px / s->n / 1000 : 0, avg > 0 ? (int)(1000.0 / avg) : 0);
+    kprintf("bench: %s", o);
+    return k;
+}
+
+int shell_bench(char *o, int n)
+{
+    int k = 0;
+    render();
+    BenchStat full = { 0 }, drag = { 0 }, cur = { 0 }, dock = { 0 };
+    memset(stage_ms, 0, sizeof stage_ms);
+    memset(wm_stage_ms, 0, sizeof wm_stage_ms);
+    for (int i = 0; i < 12; i++) { ui_damage_all(); bench_step(&full); }
+    double st[5];
+    for (int i = 0; i < 5; i++) st[i] = stage_ms[i] / 12;
+    double ws[3] = { wm_stage_ms[0] / 12, wm_stage_ms[1] / 12, wm_stage_ms[2] / 12 };
+    memset(stage_ms, 0, sizeof stage_ms);
+    Window *w = wm_focused();
+    if (w && !w->maximized) {
+        Rect start = w->r;
+        for (int i = 0; i < 48; i++) {
+            wm_damage_window(w);
+            w->r.x += i < 24 ? 7 : -7;
+            w->r.y += i < 24 ? 3 : -3;
+            wm_damage_window(w);
+            bench_step(&drag);
+        }
+        w->r = start;
+        ui_damage_all();
+        render();
+    }
+    int ox = cur_x, oy = cur_y;
+    for (int i = 0; i < 60; i++) {
+        ui_damage(rect(cur_x, cur_y, CUR_W, CUR_H));
+        cur_x = W / 4 + i * 9;
+        cur_y = H / 3 + (i % 7) * 5;
+        ui_damage(rect(cur_x, cur_y, CUR_W, CUR_H));
+        bench_step(&cur);
+    }
+    for (int i = 0; i < 60; i++) {
+        int x = W / 2 - 300 + i * 10, y = H - 30;
+        ui_damage(rect(cur_x, cur_y, CUR_W, CUR_H));
+        cur_x = x;
+        cur_y = y;
+        ui_damage(rect(cur_x, cur_y, CUR_W, CUR_H));
+        set_hover(x, y);
+        bench_step(&dock);
+    }
+    set_hover(ox, oy);
+    ui_damage(rect(cur_x, cur_y, CUR_W, CUR_H));
+    cur_x = ox;
+    cur_y = oy;
+    ui_damage(rect(cur_x, cur_y, CUR_W, CUR_H));
+    render();
+    k += snprintf(o + k, (size_t)(n - k), "screen %dx%d, desktop %dx%d over %d screen%s\n", W, H, DW, DH, nscr, nscr == 1 ? "" : "s");
+    k += bench_line(o + k, n - k, "full", &full);
+    {
+        int m = snprintf(o + k, (size_t)(n - k), "stages   wall %.2f  icons %.2f  windows %.2f (shadow %.2f glass %.2f apps %.2f)  dock %.2f  bar %.2f\n", st[0], st[1], st[2], ws[0], ws[1], ws[2], st[3], st[4]);
+        kprintf("bench: %s", o + k);
+        k += m;
+    }
+    if (drag.n) {
+        k += bench_line(o + k, n - k, "drag", &drag);
+        int m = snprintf(o + k, (size_t)(n - k), "dstages  wall %.2f  icons %.2f  windows %.2f  dock %.2f  bar %.2f\n",
+                         stage_ms[0] / drag.n, stage_ms[1] / drag.n, stage_ms[2] / drag.n, stage_ms[3] / drag.n, stage_ms[4] / drag.n);
+        kprintf("bench: %s", o + k);
+        k += m;
+    }
+    k += bench_line(o + k, n - k, "cursor", &cur);
+    k += bench_line(o + k, n - k, "dock", &dock);
+    return k;
 }
 
 static void set_hover(int x, int y)
@@ -1057,6 +1278,18 @@ static int windows_hotkey(const Event *e)
     if ((e->mods & MOD_ALT) && k == KEY_F4) { if (f) wm_close(f); else open_popup(POP_START); return 1; }
     if ((e->mods & (MOD_CTRL | MOD_SHIFT)) == (MOD_CTRL | MOD_SHIFT) && k == KEY_ESC) { app_launch("monitor"); return 1; }
     if (!super) return 0;
+    if ((e->mods & MOD_CTRL) && (k == KEY_LEFT || k == KEY_RIGHT || (k >= '1' && k <= '4'))) {
+        int d = k == KEY_LEFT ? wm_desk() - 1 : k == KEY_RIGHT ? wm_desk() + 1 : k - '1';
+        if (d < 0 || d >= WM_DESKS) return 1;
+        close_popup();
+        if (e->mods & MOD_SHIFT) {
+            if (f) { wm_move_to_desk(f, d); wm_set_desk(d); wm_focus(f); }
+        } else wm_set_desk(d);
+        char t[32];
+        snprintf(t, sizeof t, "Desktop %d", d + 1);
+        notify(t, wm_desk_windows(d) ? "Switched" : "Empty desktop");
+        return 1;
+    }
     switch (k) {
     case 'l': close_popup(); lock_engage(); return 1;
     case 'd': close_popup(); wm_show_desktop(); return 1;
@@ -1171,12 +1404,16 @@ static int last_minute = -1, last_second = -1;
 void shell_init(void)
 {
     back = display_canvas();
-    W = back->w;
-    H = back->h;
-    wall = canvas_new(W, H);
-    wall_blur = canvas_new(W, H);
+    DW = back->w;
+    DH = back->h;
+    nscr = display_screens(scr, 4);
+    if (nscr < 1) { scr[0] = rect(0, 0, DW, DH); nscr = 1; }
+    W = scr[0].x + scr[0].w;
+    H = scr[0].y + scr[0].h;
+    wall = canvas_new(DW, DH);
+    wall_blur = canvas_new(DW, DH);
     cc_setup();
-    input_init(W, H);
+    input_init(DW, DH);
     cur_x = input_mouse_x();
     cur_y = input_mouse_y();
 
@@ -1198,12 +1435,13 @@ void shell_init(void)
     render();
     last_input = time_ms();
     if (password_is_set()) lock_engage();
-    kprintf("desktop: ready (%dx%d, pointer %s)\n", W, H, input_pointer_kind());
+    kprintf("desktop: ready (%dx%d, %d screen%s, pointer %s)\n", DW, DH, nscr, nscr == 1 ? "" : "s", input_pointer_kind());
     notify("Welcome to Kingolo", "Ctrl+K searches. Right-click the desktop for more.");
 }
 
 void shell_frame(void)
 {
+    poll_status();
     {
         Event e;
         int budget = 256;

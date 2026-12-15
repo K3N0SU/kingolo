@@ -255,6 +255,15 @@ static void run_line(Term *t, char *line)
         HeapStats h = heap_stats();
         out(t, C_TEXT, "heap: %zu KB used of %zu KB reserved, %zu allocations live", h.used / 1024, h.reserved / 1024, h.allocs - h.frees);
         out(t, C_TEXT, "physical: %llu MB free of %llu MB", (unsigned long long)(pmm_free_bytes() >> 20), (unsigned long long)(g_boot->total_bytes >> 20));
+    } else if (!strcmp(cmd, "bench")) {
+        static char res[1024];
+        shell_bench(res, sizeof res);
+        for (char *line = res, *nl; *line; line = nl + 1) {
+            nl = strchr(line, '\n');
+            if (!nl) { out(t, C_TEXT, "%s", line); break; }
+            *nl = 0;
+            out(t, C_TEXT, "%s", line);
+        }
     } else if (!strcmp(cmd, "uptime")) {
         uint64_t s = time_ms() / 1000;
         out(t, C_TEXT, "up %llu:%02llu:%02llu, cpu %d%%", s / 3600, s / 60 % 60, s % 60, (int)(cpu_load() * 100));

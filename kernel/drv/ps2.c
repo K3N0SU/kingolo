@@ -2,6 +2,8 @@
 #include "arch/cpu.h"
 #include "arch/io.h"
 #include "drv/input.h"
+#include "drv/vinput.h"
+#include "drv/display.h"
 
 #define RING 256
 static volatile uint8_t kbuf[RING], mbuf[RING];
@@ -95,10 +97,15 @@ void input_init(int screen_w, int screen_h)
     irq_set_handler(1, irq_kbd);
     irq_set_handler(12, irq_mouse);
     vmmouse = vmmouse_init();
+    {
+        Rect scr[4];
+        int n = display_screens(scr, 4);
+        if (vinput_init(scr, n)) vmmouse = 0;
+    }
     kprintf("input: ps/2 ready, pointer %s\n", input_pointer_kind());
 }
 
-const char *input_pointer_kind(void) { return vmmouse ? "absolute (vmmouse)" : "relative (ps/2)"; }
+const char *input_pointer_kind(void) { return vinput_count() ? "absolute (virtio tablet per screen)" : vmmouse ? "absolute (vmmouse)" : "relative (ps/2)"; }
 int input_mouse_x(void) { return mx; }
 int input_mouse_y(void) { return my; }
 int input_mods(void) { return mods; }
@@ -249,6 +256,13 @@ int input_poll(Event *e)
         if (ps2_mouse_byte(b, e)) return 1;
     }
     if (vmmouse && vmmouse_event(e)) return 1;
+    if (vinput_count()) {
+        int t = vinput_poll(e, &mx, &my);
+        if (t) {
+            if (t == EV_BUTTON) mbuttons = e->down ? (mbuttons | e->button) : (mbuttons & ~e->button);
+            return fill(e, t);
+        }
+    }
     e->type = EV_NONE;
     return 0;
 }

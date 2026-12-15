@@ -54,7 +54,18 @@ static struct wlr_backend *backend;
 static struct wlr_renderer *renderer;
 static struct wlr_allocator *allocator;
 static struct wlr_output_layout *layout;
+typedef struct {
+    struct wlr_output *o;
+    struct wl_listener frame, request_state, destroy;
+    int x, y, damaged, mirror;
+} Out;
+#define MAX_OUTS 4
+static Out *outs[MAX_OUTS];
+static int nouts;
 static struct wlr_output *out;
+static struct wlr_texture *screen_tex;
+static pixman_region32_t pending;
+static int pending_any;
 static struct wlr_cursor *cursor;
 static struct wlr_relative_pointer_manager_v1 *relptr;
 static struct wlr_pointer_constraints_v1 *constraints;
@@ -65,7 +76,7 @@ static Canvas screen;
 static int damaged, ready;
 
 static struct wl_listener l_new_output, l_new_input, l_new_toplevel, l_new_popup, l_new_surface, l_new_deco;
-static struct wl_listener l_frame, l_request_state, l_new_constraint;
+static struct wl_listener l_new_constraint;
 static struct wl_listener l_motion, l_motion_abs, l_button, l_axis, l_set_selection, l_set_primary;
 
 static uint32_t now_msec(void)
@@ -108,11 +119,40 @@ int display_w(void) { return screen.w; }
 int display_h(void) { return screen.h; }
 void display_init(void) {}
 
+static void schedule_all(void)
+{
+    for (int i = 0; i < nouts; i++) wlr_output_schedule_frame(outs[i]->o);
+}
+
 void display_present(Rect r)
 {
-    (void)r;
+    r = rect_intersect(r, rect(0, 0, screen.w, screen.h));
+    if (rect_empty(r)) return;
+    pixman_region32_union_rect(&pending, &pending, r.x, r.y, (unsigned)r.w, (unsigned)r.h);
+    pending_any = 1;
     damaged = 1;
-    if (out) wlr_output_schedule_frame(out);
+    for (int i = 0; i < nouts; i++) {
+        Out *o = outs[i];
+        Rect orc = o->mirror ? rect(0, 0, o->o->width, o->o->height) : rect(o->x, o->y, o->o->width, o->o->height);
+        if (!rect_empty(rect_intersect(orc, r))) {
+            o->damaged = 1;
+            wlr_output_schedule_frame(o->o);
+        }
+    }
+}
+
+void display_present_many(const Rect *rs, int n)
+{
+    for (int i = 0; i < n; i++) display_present(rs[i]);
+}
+
+int display_screens(Rect *o, int max)
+{
+    int k = 0;
+    for (int i = 0; i < nouts && k < max; i++)
+        if (!outs[i]->mirror) o[k++] = rect(outs[i]->x, outs[i]->y, outs[i]->o->width, outs[i]->o->height);
+    if (!k && max > 0) o[k++] = rect(0, 0, screen.w, screen.h);
+    return k;
 }
 
 static struct wlr_buffer canvas_buf;
@@ -143,7 +183,8 @@ typedef struct {
 typedef struct Client {
     struct wlr_xdg_toplevel *top;
     Window *win;
-    int cfg_w, cfg_h, cfg_max, activated;
+    int cfg_w, cfg_h, cfg_max, activated, fs, cfg_fs, fs_frameless;
+    Rect fs_saved;
     char app[16];
     struct wl_listener map, unmap, commit, destroy, title, appid, req_max, req_fs, req_min, req_move, req_resize;
 } Client;
@@ -151,6 +192,11 @@ typedef struct Client {
 #define MAX_CLIENTS 64
 static Client *clients[MAX_CLIENTS];
 static int nclients;
+
+static Client *fs_client;
+static Out *fs_out;
+
+static int fs_active(void) { return fs_client && fs_out && fs_client->win && !fs_client->win->minimized && wm_focused() == fs_client->win; }
 
 static void client_damage(Client *c)
 {
@@ -176,6 +222,11 @@ static void surf_commit(struct wl_listener *l, void *data)
     Surf *sf = wl_container_of(l, sf, commit);
     struct wlr_texture *tex = wlr_surface_get_texture(sf->s);
     if (!tex) return;
+    if (fs_active() && client_of(sf->s) == fs_client) {
+        fs_out->damaged = 1;
+        wlr_output_schedule_frame(fs_out->o);
+        return;
+    }
     int w = (int)tex->width, h = (int)tex->height;
     if (w != sf->w || h != sf->h) {
         uint32_t *np = realloc(sf->px, (size_t)w * (size_t)h * 4);
@@ -191,7 +242,7 @@ static void surf_commit(struct wl_listener *l, void *data)
         .src_box = { 0, 0, w, h },
     });
     client_damage(client_of(sf->s));
-    if (out) wlr_output_schedule_frame(out);
+    schedule_all();
 }
 
 static void surf_destroy(struct wl_listener *l, void *data)
@@ -251,6 +302,7 @@ static void cw_draw(Window *w, Canvas *c, Rect content)
 {
     Client *cl = w->state;
     if (!cl || !cl->top) return;
+    if (cl == fs_client && fs_active()) return;
     struct wlr_box g = cl->top->base->geometry;
     DrawCtx d = { c, content.x - g.x, content.y - g.y };
     gfx_fill(c, content, RGB(18, 16, 28));
@@ -301,12 +353,14 @@ static void cw_tick(Window *w)
     if (!cl || !cl->top || !cl->top->base->initialized) return;
     Rect ct = wm_content(w);
     int act = wm_focused() == w;
-    if (ct.w != cl->cfg_w || ct.h != cl->cfg_h || w->maximized != cl->cfg_max || act != cl->activated) {
+    if (ct.w != cl->cfg_w || ct.h != cl->cfg_h || w->maximized != cl->cfg_max || act != cl->activated || cl->fs != cl->cfg_fs) {
         cl->cfg_w = ct.w;
         cl->cfg_h = ct.h;
         cl->cfg_max = w->maximized;
         cl->activated = act;
-        wlr_xdg_toplevel_set_maximized(cl->top, w->maximized);
+        cl->cfg_fs = cl->fs;
+        wlr_xdg_toplevel_set_fullscreen(cl->top, cl->fs);
+        wlr_xdg_toplevel_set_maximized(cl->top, w->maximized && !cl->fs);
         wlr_xdg_toplevel_set_activated(cl->top, act);
         wlr_xdg_toplevel_set_size(cl->top, ct.w, ct.h);
     }
@@ -329,6 +383,10 @@ static void pick_app_id(Client *c)
     if (strstr(id, "hromium") || strstr(id, "chrome")) snprintf(c->app, sizeof c->app, "chromium");
     else if (!strcmp(id, "foot") || !strcmp(id, "footclient")) snprintf(c->app, sizeof c->app, "foot");
     else if (strcasestr(id, ".exe") || strstr(id, "wine")) snprintf(c->app, sizeof c->app, "windows");
+    else if (strcasestr(id, "prismlauncher") || strcasestr(id, "minecraft")) snprintf(c->app, sizeof c->app, "minecraft");
+    else if (strstr(id, "mpv")) snprintf(c->app, sizeof c->app, "videos");
+    else if (strcasestr(id, "code")) snprintf(c->app, sizeof c->app, "code");
+    else if (strcasestr(id, "steam")) snprintf(c->app, sizeof c->app, "steam");
     else snprintf(c->app, sizeof c->app, "linuxapp");
 }
 
@@ -363,6 +421,7 @@ static void cl_unmap(struct wl_listener *l, void *data)
 {
     (void)data;
     Client *c = wl_container_of(l, c, unmap);
+    if (fs_client == c) { fs_client = NULL; if (fs_out) fs_out->damaged = 1; fs_out = NULL; ui_damage_all(); }
     Window *w = c->win;
     c->win = NULL;
     if (w) wm_close(w);
@@ -404,10 +463,41 @@ static void cl_req_max(struct wl_listener *l, void *data)
     if (c->top->base->initialized) wlr_xdg_surface_schedule_configure(c->top->base);
 }
 
+static void set_fullscreen(Client *c, int on)
+{
+    Window *w = c->win;
+    if (!w || on == c->fs) return;
+    wm_damage_window(w);
+    if (on) {
+        if (fs_client && fs_client != c) set_fullscreen(fs_client, 0);
+        Out *o = outs[0];
+        for (int i = 0; i < nouts; i++)
+            if (!outs[i]->mirror && rect_contains(rect(outs[i]->x, outs[i]->y, outs[i]->o->width, outs[i]->o->height), w->r.x + w->r.w / 2, w->r.y + w->r.h / 2))
+                o = outs[i];
+        c->fs_saved = w->r;
+        c->fs_frameless = w->frameless;
+        w->frameless = 1;
+        w->r = rect(o->x, o->y, o->o->width, o->o->height);
+        c->fs = 1;
+        fs_client = c;
+        fs_out = o;
+        wm_focus(w);
+        kprintf("app: %s fullscreen on %s (drawn on the GPU)\n", c->app, o->o->name);
+    } else {
+        w->r = c->fs_saved;
+        w->frameless = c->fs_frameless;
+        c->fs = 0;
+        if (fs_client == c) { fs_out->damaged = 1; fs_client = NULL; fs_out = NULL; }
+    }
+    ui_damage_all();
+    schedule_all();
+}
+
 static void cl_req_fs(struct wl_listener *l, void *data)
 {
     (void)data;
     Client *c = wl_container_of(l, c, req_fs);
+    set_fullscreen(c, c->top->requested.fullscreen);
     if (c->top->base->initialized) wlr_xdg_surface_schedule_configure(c->top->base);
 }
 
@@ -437,6 +527,7 @@ static void cl_destroy(struct wl_listener *l, void *data)
 {
     (void)data;
     Client *c = wl_container_of(l, c, destroy);
+    if (fs_client == c) { fs_client = NULL; if (fs_out) fs_out->damaged = 1; fs_out = NULL; ui_damage_all(); }
     Window *w = c->win;
     c->win = NULL;
     if (w) wm_close(w);
@@ -564,30 +655,83 @@ static void send_frame_done(struct wlr_surface *s, int sx, int sy, void *data)
     wlr_surface_send_frame_done(s, data);
 }
 
+static void upload(void)
+{
+    if (!pending_any) return;
+    if (!screen_tex) {
+        screen_tex = wlr_texture_from_buffer(renderer, &canvas_buf);
+    } else if (!wlr_texture_update_from_buffer(screen_tex, &canvas_buf, &pending)) {
+        wlr_texture_destroy(screen_tex);
+        screen_tex = wlr_texture_from_buffer(renderer, &canvas_buf);
+    }
+    pixman_region32_clear(&pending);
+    pending_any = 0;
+}
+
+typedef struct { struct wlr_render_pass *pass; int ox, oy; } GpuCtx;
+
+static void gpu_surface(struct wlr_surface *s, int sx, int sy, void *data)
+{
+    GpuCtx *g = data;
+    struct wlr_texture *t = wlr_surface_get_texture(s);
+    if (!t || !s->mapped) return;
+    wlr_render_pass_add_texture(g->pass, &(struct wlr_render_texture_options){
+        .texture = t,
+        .dst_box = { g->ox + sx, g->oy + sy, s->current.width, s->current.height },
+    });
+}
+
+static int frame_fullscreen(Out *o)
+{
+    if (!fs_active() || fs_out != o || !o->damaged) return fs_active() && fs_out == o;
+    struct wlr_output_state st;
+    wlr_output_state_init(&st);
+    struct wlr_render_pass *pass = wlr_output_begin_render_pass(o->o, &st, NULL);
+    if (pass) {
+        wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
+            .box = { 0, 0, o->o->width, o->o->height }, .color = { 0, 0, 0, 1 } });
+        struct wlr_box g = fs_client->top->base->geometry;
+        GpuCtx ctx = { pass, -g.x, -g.y };
+        wlr_xdg_surface_for_each_surface(fs_client->top->base, gpu_surface, &ctx);
+        wlr_render_pass_submit(pass);
+        wlr_output_commit_state(o->o, &st);
+        o->damaged = 0;
+    }
+    wlr_output_state_finish(&st);
+    return 1;
+}
+
 static void on_frame(struct wl_listener *l, void *data)
 {
-    (void)l;
     (void)data;
-    if (damaged && ready) {
+    Out *o = wl_container_of(l, o, frame);
+    if (frame_fullscreen(o)) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        wlr_xdg_surface_for_each_surface(fs_client->top->base, send_frame_done, &now);
+        if (o->o != out) return;
+    } else if (o->damaged && ready) {
+        upload();
         struct wlr_output_state st;
         wlr_output_state_init(&st);
-        struct wlr_render_pass *pass = wlr_output_begin_render_pass(out, &st, NULL);
+        struct wlr_render_pass *pass = wlr_output_begin_render_pass(o->o, &st, NULL);
         if (pass) {
-            struct wlr_texture *t = wlr_texture_from_buffer(renderer, &canvas_buf);
-            if (t) {
+            if (screen_tex) {
+                int sx = o->mirror ? 0 : o->x, sy = o->mirror ? 0 : o->y;
                 wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
-                    .texture = t,
-                    .dst_box = { 0, 0, screen.w, screen.h },
+                    .texture = screen_tex,
+                    .src_box = { sx, sy, MIN(o->o->width, screen.w - sx), MIN(o->o->height, screen.h - sy) },
+                    .dst_box = { 0, 0, MIN(o->o->width, screen.w - sx), MIN(o->o->height, screen.h - sy) },
                     .blend_mode = WLR_RENDER_BLEND_MODE_NONE,
                 });
             }
             wlr_render_pass_submit(pass);
-            if (t) wlr_texture_destroy(t);
-            wlr_output_commit_state(out, &st);
-            damaged = 0;
+            wlr_output_commit_state(o->o, &st);
+            o->damaged = 0;
         }
         wlr_output_state_finish(&st);
     }
+    if (o->o != out) return;
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     for (int i = 0; i < nclients; i++)
@@ -597,37 +741,69 @@ static void on_frame(struct wl_listener *l, void *data)
 
 static void on_request_state(struct wl_listener *l, void *data)
 {
-    (void)l;
+    Out *o = wl_container_of(l, o, request_state);
     const struct wlr_output_event_request_state *ev = data;
-    wlr_output_commit_state(out, ev->state);
+    wlr_output_commit_state(o->o, ev->state);
+}
+
+static void on_output_destroy(struct wl_listener *l, void *data)
+{
+    (void)data;
+    Out *o = wl_container_of(l, o, destroy);
+    wl_list_remove(&o->frame.link);
+    wl_list_remove(&o->request_state.link);
+    wl_list_remove(&o->destroy.link);
+    for (int i = 0; i < nouts; i++)
+        if (outs[i] == o) {
+            memmove(&outs[i], &outs[i + 1], sizeof(Out *) * (size_t)(nouts - i - 1));
+            nouts--;
+            break;
+        }
+    if (out == o->o) out = nouts ? outs[0]->o : NULL;
+    kprintf("display: %s removed\n", o->o->name);
+    free(o);
 }
 
 static void on_new_output(struct wl_listener *l, void *data)
 {
     (void)l;
-    struct wlr_output *o = data;
-    if (out) return;
-    wlr_output_init_render(o, allocator, renderer);
+    struct wlr_output *wo = data;
+    if (nouts == MAX_OUTS) return;
+    wlr_output_init_render(wo, allocator, renderer);
     struct wlr_output_state st;
     wlr_output_state_init(&st);
     wlr_output_state_set_enabled(&st, true);
-    struct wlr_output_mode *m, *pick = wlr_output_preferred_mode(o);
+    struct wlr_output_mode *m, *pick = wlr_output_preferred_mode(wo);
     const char *want = getenv("KINGOLO_MODE");
     int ww = 1920, wh = 1080;
     if (want) sscanf(want, "%dx%d", &ww, &wh);
-    wl_list_for_each(m, &o->modes, link)
-        if (m->width == ww && m->height == wh) { pick = m; break; }
+    if (want || !pick)
+        wl_list_for_each(m, &wo->modes, link)
+            if (m->width == ww && m->height == wh) { pick = m; break; }
     if (pick) wlr_output_state_set_mode(&st, pick);
     else wlr_output_state_set_custom_mode(&st, ww, wh, 0);
-    wlr_output_commit_state(o, &st);
+    wlr_output_commit_state(wo, &st);
     wlr_output_state_finish(&st);
-    out = o;
-    l_frame.notify = on_frame;
-    wl_signal_add(&o->events.frame, &l_frame);
-    l_request_state.notify = on_request_state;
-    wl_signal_add(&o->events.request_state, &l_request_state);
-    wlr_output_layout_add_auto(layout, o);
-    kprintf("display: %s %dx%d\n", o->name, o->width, o->height);
+    Out *o = calloc(1, sizeof *o);
+    if (!o) return;
+    o->o = wo;
+    o->mirror = ready;
+    o->damaged = 1;
+    o->frame.notify = on_frame;
+    wl_signal_add(&wo->events.frame, &o->frame);
+    o->request_state.notify = on_request_state;
+    wl_signal_add(&wo->events.request_state, &o->request_state);
+    o->destroy.notify = on_output_destroy;
+    wl_signal_add(&wo->events.destroy, &o->destroy);
+    outs[nouts++] = o;
+    if (!out) out = wo;
+    if (!ready) {
+        struct wlr_output_layout_output *lo = wlr_output_layout_add_auto(layout, wo);
+        o->x = lo ? lo->x : 0;
+        o->y = lo ? lo->y : 0;
+    }
+    kprintf("display: %s %dx%d at %d,%d%s\n", wo->name, wo->width, wo->height, o->x, o->y, o->mirror ? " (mirroring the main screen until Kingolo restarts)" : "");
+    wlr_output_schedule_frame(wo);
 }
 
 typedef struct {
@@ -822,11 +998,76 @@ void plat_spawn(const char *cmd)
     if (p < 0) notify("Could not start", cmd);
 }
 
+static int real_gpu(void)
+{
+    char drv[256] = "";
+    ssize_t n = readlink("/sys/class/drm/card0/device/driver", drv, sizeof drv - 1);
+    if (n <= 0) return 0;
+    drv[n] = 0;
+    const char *virt[] = { "bochs", "qxl", "virtio", "simpledrm", "vmwgfx", "cirrus" };
+    for (size_t i = 0; i < ARRAY_LEN(virt); i++)
+        if (strstr(drv, virt[i])) return 0;
+    return 1;
+}
+
+static void run_or_offer(const char *bin, const char *cmd, const char *pkg)
+{
+    char full[900];
+    snprintf(full, sizeof full,
+             "if command -v %s >/dev/null 2>&1; then exec %s; else exec foot -T Missing -e sh -c "
+             "'echo %s is not in this image. Rebuild the image with the %s package.; sleep 6'; fi >>/tmp/run.log 2>&1",
+             bin, cmd, bin, pkg);
+    plat_spawn(full);
+}
+
+void linux_code_launch(void) { run_or_offer("code-oss", "code-oss --ozone-platform=wayland --enable-features=WaylandWindowDecorations", "code-oss"); }
+void linux_videos_launch(void) { run_or_offer("mpv", "mpv --player-operation-mode=pseudo-gui --hwdec=auto-safe --vo=gpu-next", "mpv"); }
+void linux_steam_launch(void)
+{
+    plat_spawn("if flatpak info com.valvesoftware.Steam >/dev/null 2>&1; then exec flatpak run com.valvesoftware.Steam; "
+               "else exec foot -T Steam -e sh -c 'echo Installing Steam from Flathub...; flatpak install -y --user flathub com.valvesoftware.Steam && "
+               "flatpak run com.valvesoftware.Steam'; fi >>/tmp/run.log 2>&1");
+    notify("Steam", "Starting Steam. Games run fullscreen straight on the GPU.");
+}
+void linux_gamemode_launch(void)
+{
+    plat_spawn("exec foot -T 'Game Mode' -e sh -c 'gamemoded -s; echo; echo Launch games with: gamemoderun mangohud %%command%%; echo; sh'");
+}
+
+static void flatpak_app(const char *id, const char *name)
+{
+    char cmd[700];
+    snprintf(cmd, sizeof cmd,
+             "if flatpak info %s >/dev/null 2>&1; then exec flatpak run %s; else exec foot -T '%s' -e sh -c "
+             "'echo Installing %s from Flathub. This happens once.; echo; flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; "
+             "flatpak install -y --user flathub %s && setsid flatpak run %s >/dev/null 2>&1 & sleep 3'; fi >>/tmp/run.log 2>&1",
+             id, id, name, name, id, id);
+    plat_spawn(cmd);
+    notify(name, "Starting...");
+}
+
+static void web_app(const char *url, const char *name)
+{
+    char cmd[700];
+    snprintf(cmd, sizeof cmd, "exec chromium --ozone-platform=wayland %s --no-first-run --no-default-browser-check --password-store=basic "
+             "--app=%s >>/tmp/chromium.log 2>&1", real_gpu() ? "--ignore-gpu-blocklist" : "--disable-gpu --in-process-gpu", url);
+    plat_spawn(cmd);
+    notify(name, "Opening...");
+}
+
+void linux_minecraft_launch(void) { flatpak_app("org.prismlauncher.PrismLauncher", "Minecraft"); }
+void linux_office_launch(void) { web_app("https://www.microsoft365.com", "Microsoft 365"); }
+void linux_store_launch(void) { run_or_offer("gnome-software", "gnome-software", "gnome-software"); }
+void linux_discord_launch(void) { flatpak_app("com.discordapp.Discord", "Discord"); }
+void linux_spotify_launch(void) { flatpak_app("com.spotify.Client", "Spotify"); }
+void linux_obs_launch(void) { flatpak_app("com.obsproject.Studio", "OBS Studio"); }
+
 void linux_chromium_launch(void)
 {
     char cmd[512];
-    snprintf(cmd, sizeof cmd, "exec chromium --ozone-platform=wayland --disable-gpu --in-process-gpu --no-first-run "
+    snprintf(cmd, sizeof cmd, "exec chromium --ozone-platform=wayland %s --no-first-run "
              "--no-default-browser-check --password-store=basic %s >/tmp/chromium.log 2>&1",
+             real_gpu() ? "--enable-features=VaapiVideoDecodeLinuxGL,VaapiVideoDecoder --ignore-gpu-blocklist" : "--disable-gpu --in-process-gpu",
              getuid() == 0 ? "--no-sandbox" : "");
     plat_spawn(cmd);
     notify("Chromium", "Starting the browser...");
@@ -968,9 +1209,17 @@ int main(void)
     setenv("WAYLAND_DISPLAY", sock, 1);
     unsetenv("DISPLAY");
 
-    screen = canvas_new(out->width, out->height);
+    struct wlr_box box;
+    wlr_output_layout_get_box(layout, NULL, &box);
+    for (int i = 0; i < nouts; i++) {
+        outs[i]->x -= box.x;
+        outs[i]->y -= box.y;
+    }
+    screen = canvas_new(box.width, box.height);
+    pixman_region32_init(&pending);
+    kprintf("display: desktop %dx%d over %d output%s\n", box.width, box.height, nouts, nouts == 1 ? "" : "s");
     wlr_buffer_init(&canvas_buf, &canvas_impl, screen.w, screen.h);
-    wlr_cursor_warp(cursor, NULL, screen.w / 2.0, screen.h / 2.0);
+    wlr_cursor_warp(cursor, NULL, box.x + out->width / 2.0, box.y + out->height / 2.0);
     kprintf("wayland: clients connect to %s\n", sock);
 
     sensors_init();

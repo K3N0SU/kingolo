@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include "bootinfo.h"
 
-#define KINGOLO_VERSION "0.3"
+#define KINGOLO_VERSION "0.4"
 #define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))

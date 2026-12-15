@@ -1,35 +1,27 @@
-theme("accent", "#8b5cf6");
-theme("accent2", "#6366f1");
-theme("wallpaper", "peak");      theme("transparency", 0.38);     theme("radius", 16);
-theme("dock", "bottom");         theme("dock_size", 46);
+theme("preset", "glass");
+theme("wallpaper", "flow");
+theme("dock", "bottom");
 theme("clock24", false);
 
 pin("terminal");
 pin("files");
 pin("settings");
-pin("monitor");
+pin("web");
 pin("notes");
+pin("monitor");
 pin("calc");
-pin("snake");
-pin("about");
 
 bind("ctrl+alt+t", fn() { open("terminal"); });
 bind("super+e", fn() { open("files"); });
 bind("ctrl+alt+n", fn() { open("notes"); });
 bind("ctrl+alt+r", fn() { reload(); });
 
-let palettes = [["#8b5cf6", "#6366f1"], ["#06b6d4", "#3b82f6"], ["#10b981", "#06b6d4"], ["#f97316", "#ef4444"], ["#ec4899", "#8b5cf6"]];
+let palettes = [["#0a84ff", "#5e5ce6"], ["#8b5cf6", "#6366f1"], ["#06b6d4", "#3b82f6"], ["#10b981", "#06b6d4"], ["#f97316", "#ef4444"], ["#ec4899", "#8b5cf6"]];
 let current = 0;
 bind("ctrl+alt+p", fn() {
     current = (current + 1) % len(palettes);
     theme("accent", palettes[current][0]);
     theme("accent2", palettes[current][1]);
-});
-
-widget("Uptime", fn() {
-    let s = floor(uptime());
-    let m = floor(s / 60);
-    return str(floor(m / 60)) + "h " + str(m % 60) + "m " + str(s % 60) + "s";
 });
 
 fn greeting() {
@@ -38,4 +30,4 @@ fn greeting() {
     if h < 18 { return "Good afternoon"; }
     return "Good evening";
 }
-theme("tagline", greeting() + ". The best OS experience.");
+theme("tagline", greeting());

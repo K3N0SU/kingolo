@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "kernel.h"
@@ -17,12 +18,39 @@ static Window *hot_win;
 static Window *hidden[MAX_WINDOWS];
 static int nhidden;
 
+static int cur_desk;
+
+static int hidden_w(const Window *w) { return w->minimized || w->desk != cur_desk; }
+
+int wm_desk(void) { return cur_desk; }
+
+void wm_set_desk(int d)
+{
+    if (d < 0 || d >= WM_DESKS || d == cur_desk) return;
+    cur_desk = d;
+    ui_damage_all();
+}
+
+void wm_move_to_desk(Window *w, int d)
+{
+    if (!w || d < 0 || d >= WM_DESKS) return;
+    w->desk = d;
+    ui_damage_all();
+}
+
+int wm_desk_windows(int d)
+{
+    int n = 0;
+    for (int i = 0; i < nwin; i++) n += stack[i]->desk == d;
+    return n;
+}
+
 int wm_count(void) { return nwin; }
 Window *wm_at(int i) { return i >= 0 && i < nwin ? stack[i] : NULL; }
 Window *wm_focused(void)
 {
     for (int i = nwin - 1; i >= 0; i--)
-        if (!stack[i]->minimized) return stack[i];
+        if (!hidden_w(stack[i])) return stack[i];
     return NULL;
 }
 
@@ -47,6 +75,15 @@ Rect wm_work_area(void)
     return rect(left, top, screen_w() - left - right, screen_h() - top - bottom);
 }
 
+Rect wm_work_area_at(int x, int y)
+{
+    if (shell_screen_index(x, y) == 0) return wm_work_area();
+    Rect s = shell_screen_at(x, y);
+    return rect(s.x, s.y + 12, s.w, s.h - 12);
+}
+
+static Rect area_of(const Window *w) { return wm_work_area_at(w->r.x + w->r.w / 2, w->r.y + w->r.h / 2); }
+
 Window *wm_open(const char *title, const char *app, int w, int h, const WindowOps *ops, void *state)
 {
     if (nwin == MAX_WINDOWS) {
@@ -62,7 +99,8 @@ Window *wm_open(const char *title, const char *app, int w, int h, const WindowOp
     win->state = state;
     win->min_w = 320;
     win->min_h = 200;
-    Rect wa = wm_work_area();
+    win->desk = cur_desk;
+    Rect wa = wm_work_area_at(input_mouse_x(), input_mouse_y());
     w = MIN(w, wa.w - 40);
     h = MIN(h, wa.h - 40);
     int off = (nwin % 6) * 28;
@@ -96,6 +134,7 @@ void wm_focus(Window *w)
     int i = 0;
     while (i < nwin && stack[i] != w) i++;
     if (i == nwin) return;
+    if (w->desk != cur_desk) wm_set_desk(w->desk);
     if (w->minimized) {
         w->minimized = 0;
         wm_damage_window(w);
@@ -123,7 +162,7 @@ void wm_toggle_maximize(Window *w)
         w->r = w->saved;
     } else {
         w->saved = w->r;
-        Rect wa = wm_work_area();
+        Rect wa = area_of(w);
         w->r = rect_inset(wa, 10);
     }
     w->maximized = !w->maximized;
@@ -142,6 +181,8 @@ static Rect button_rect(const Window *w, int i)
     return rect(w->r.x + w->r.w - 14 - (3 - i) * (s + 6) + 6, w->r.y + (TITLE_H - s) / 2, s, s);
 }
 
+double wm_stage_ms[3];
+
 static void draw_window(Canvas *c, Window *w, int focused)
 {
     Rect clip = c->clip;
@@ -154,8 +195,10 @@ static void draw_window(Canvas *c, Window *w, int focused)
         c->clip = clip;
         return;
     }
+    double t0 = time_msf();
     if (g_theme.shadow > 0)
         gfx_shadow(c, rect(w->r.x, w->r.y + 8, w->r.w, w->r.h), rad, SHADOW, RGBA(0, 0, 0, (int)CLAMP((focused ? 150 : 90) * g_theme.shadow, 0.f, 255.f)));
+    double t1 = time_msf();
     Color tint = color_alpha(g_theme.panel | 0xFF000000u, CLAMP(g_theme.panel_alpha + 0.18f, 0.f, 0.97f));
     ui_glass(c, w->r, rad, tint);
     gfx_fill(c, rect(w->r.x + 1, w->r.y + TITLE_H - 1, w->r.w - 2, 1), RGBA(255, 255, 255, 18));
@@ -201,9 +244,14 @@ static void draw_window(Canvas *c, Window *w, int focused)
     }
 
     Rect content = wm_content(w);
+    double t2 = time_msf();
     c->clip = rect_intersect(clip, rect_inset(content, 1));
     if (w->ops && w->ops->draw && !rect_empty(c->clip)) w->ops->draw(w, c, content);
     c->clip = clip;
+    double t3 = time_msf();
+    wm_stage_ms[0] += t1 - t0;
+    wm_stage_ms[1] += t2 - t1;
+    wm_stage_ms[2] += t3 - t2;
 
     if (!w->maximized) {
         int gx = w->r.x + w->r.w - 8, gy = w->r.y + w->r.h - 8;
@@ -214,18 +262,85 @@ static void draw_window(Canvas *c, Window *w, int focused)
     }
 }
 
+#define MAX_PIECES 24
+
+typedef struct { Rect r[MAX_PIECES]; int n; } Region;
+
+static int region_subtract(Region *g, Rect cut)
+{
+    Region out = { .n = 0 };
+    for (int i = 0; i < g->n; i++) {
+        Rect a = g->r[i], x = rect_intersect(a, cut);
+        if (rect_empty(x)) {
+            if (out.n == MAX_PIECES) return 0;
+            out.r[out.n++] = a;
+            continue;
+        }
+        Rect parts[4] = {
+            rect(a.x, a.y, a.w, x.y - a.y),
+            rect(a.x, x.y + x.h, a.w, a.y + a.h - (x.y + x.h)),
+            rect(a.x, x.y, x.x - a.x, x.h),
+            rect(x.x + x.w, x.y, a.x + a.w - (x.x + x.w), x.h),
+        };
+        for (int k = 0; k < 4; k++) {
+            if (rect_empty(parts[k])) continue;
+            if (out.n == MAX_PIECES) return 0;
+            out.r[out.n++] = parts[k];
+        }
+    }
+    *g = out;
+    return 1;
+}
+
+static int opaque_core(const Window *w, Rect core[2])
+{
+    if (hidden_w(w) || w->frameless) return 0;
+    int r = (int)ceilf((float)g_theme.radius) + 1;
+    core[0] = rect(w->r.x + r, w->r.y, w->r.w - 2 * r, w->r.h);
+    core[1] = rect(w->r.x, w->r.y + r, w->r.w, w->r.h - 2 * r);
+    return 2;
+}
+
 void wm_draw(Canvas *c)
 {
     Window *f = wm_focused();
-    for (int i = 0; i < nwin; i++)
-        if (!stack[i]->minimized) draw_window(c, stack[i], stack[i] == f);
+    Rect clip = c->clip;
+    static Region vis[64];
+    int n = MIN(nwin, 64);
+    Region cur = { .r = { clip }, .n = 1 };
+    for (int i = n - 1; i >= 0; i--) {
+        Window *w = stack[i];
+        vis[i] = cur;
+        if (hidden_w(w)) continue;
+        Rect core[2];
+        int k = opaque_core(w, core);
+        for (int j = 0; j < k && cur.n; j++) {
+            Region next = cur;
+            if (region_subtract(&next, core[j])) cur = next;
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        Window *w = stack[i];
+        if (hidden_w(w)) continue;
+        for (int p = 0; p < vis[i].n; p++) {
+            Rect piece = rect_intersect(vis[i].r[p], outer(w));
+            if (rect_empty(piece)) continue;
+            c->clip = piece;
+            draw_window(c, w, w == f);
+        }
+    }
+    for (int i = n; i < nwin; i++) {
+        c->clip = clip;
+        if (!hidden_w(stack[i])) draw_window(c, stack[i], stack[i] == f);
+    }
+    c->clip = clip;
 }
 
 static Window *window_at(int x, int y)
 {
     for (int i = nwin - 1; i >= 0; i--) {
         Window *w = stack[i];
-        if (!w->minimized && rect_contains(w->r, x, y)) return w;
+        if (!hidden_w(w) && rect_contains(w->r, x, y)) return w;
     }
     return NULL;
 }
@@ -242,9 +357,9 @@ int wm_event(const Event *e)
     if (e->type == EV_MOVE) {
         if (drag) {
             wm_damage_window(drag);
-            Rect wa = wm_work_area();
+            Rect wa = area_of(drag);
             drag->r.x = e->x - drag_dx;
-            drag->r.y = CLAMP(e->y - drag_dy, wa.y, screen_h() - TITLE_H);
+            drag->r.y = CLAMP(e->y - drag_dy, wa.y, desktop_h() - TITLE_H);
             wm_damage_window(drag);
             return 1;
         }
@@ -364,7 +479,7 @@ void wm_snap(Window *w, int side)
         w->maximized = 0;
     } else {
         if (!w->snapped && !w->maximized) w->saved = w->r;
-        Rect wa = rect_inset(wm_work_area(), 10);
+        Rect wa = rect_inset(area_of(w), 10);
         int half = (wa.w - 10) / 2;
         w->r = rect(side < 0 ? wa.x : wa.x + half + 10, wa.y, half, wa.h);
         w->snapped = side;
@@ -376,11 +491,11 @@ void wm_snap(Window *w, int side)
 int wm_show_desktop(void)
 {
     int visible = 0;
-    for (int i = 0; i < nwin; i++) visible += !stack[i]->minimized;
+    for (int i = 0; i < nwin; i++) visible += !hidden_w(stack[i]);
     if (visible) {
         nhidden = 0;
         for (int i = 0; i < nwin; i++)
-            if (!stack[i]->minimized) { stack[i]->minimized = 1; hidden[nhidden++] = stack[i]; }
+            if (!hidden_w(stack[i])) { stack[i]->minimized = 1; hidden[nhidden++] = stack[i]; }
         ui_damage_all();
         return 1;
     }

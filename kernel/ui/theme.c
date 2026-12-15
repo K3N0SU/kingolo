@@ -24,12 +24,12 @@ void theme_defaults(void)
     t->dock_position = 0;
     t->dock_icon = 46;
     t->show_icons = 1;
-    t->show_perf = 1;
+    t->show_perf = 0;
     t->animations = 1;
     t->brightness = 100;
     strcpy(t->user, "Kingolo");
-    strcpy(t->tagline, "The best OS experience.");
-    theme_preset("kingolo");
+    strcpy(t->tagline, "");
+    theme_preset("glass");
 }
 
 #define F(field) (unsigned)offsetof(Theme, field)
@@ -124,19 +124,33 @@ int theme_knob_set(const char *key, const char *s, double n, int truthy, char *e
     return 0;
 }
 
-const char *const theme_presets[] = { "kingolo", "liquid", "crystal", "classic", "minimal" };
-const char *const theme_preset_names[] = { "Kingolo", "Liquid", "Crystal", "Classic", "Minimal" };
-const int theme_npresets = 5;
+const char *const theme_presets[] = { "glass", "kingolo", "liquid", "crystal", "classic", "minimal" };
+const char *const theme_preset_names[] = { "Liquid Glass", "Kingolo", "Liquid", "Crystal", "Classic", "Minimal" };
+const int theme_npresets = 6;
+
+int theme_current_preset = -1;
 
 int theme_preset(const char *name)
 {
     Theme *t = &g_theme;
+    for (int i = 0; i < 6; i++)
+        if (ieq(name, theme_presets[i])) theme_current_preset = i;
     t->material = 0; t->refraction = .5f; t->bevel = 16; t->chroma = .3f; t->specular = .7f; t->light_angle = 225;
     t->frost = .3f; t->saturation = 1.25f; t->border = .5f; t->shadow = 1;
     t->buttons = 0; t->title_center = 0; t->bar_style = 0; t->bar_search = 1; t->bar_app = 0;
     t->dock_style = 0; t->magnify = 0; t->dock_indicator = 0;
-    if (ieq(name, "kingolo")) {
+    if (ieq(name, "glass")) {
+        t->material = 1; t->refraction = .62f; t->bevel = 18; t->chroma = .12f; t->specular = .95f; t->light_angle = 225;
+        t->frost = .62f; t->saturation = 1.35f; t->border = .7f; t->shadow = .9f;
+        t->buttons = 1; t->title_center = 1; t->bar_style = 1; t->bar_search = 0; t->bar_app = 1;
+        t->dock_style = 1; t->magnify = .6f; t->dock_indicator = 1; t->dock_icon = 54;
+        t->radius = 26; t->panel_alpha = .42f; t->panel = RGB(24, 24, 30); t->blur = 40;
+        t->accent = RGB(10, 132, 255); t->accent2 = RGB(94, 92, 230);
+        t->text = RGB(255, 255, 255); t->subtext = RGB(196, 198, 210);
+    } else if (ieq(name, "kingolo")) {
         t->radius = 16; t->panel_alpha = .62f; t->panel = RGB(18, 12, 38); t->blur = 22;
+        t->accent = RGB(139, 92, 246); t->accent2 = RGB(99, 102, 241);
+        t->text = RGB(244, 242, 255); t->subtext = RGB(170, 162, 200);
     } else if (ieq(name, "liquid")) {
         t->material = 1; t->refraction = .55f; t->bevel = 20; t->chroma = .35f; t->specular = .85f; t->frost = .3f;
         t->saturation = 1.45f; t->border = .55f; t->shadow = 1.2f;

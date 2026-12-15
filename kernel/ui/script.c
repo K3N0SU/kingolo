@@ -125,7 +125,7 @@ static RookValue n_theme(RookVM *v, int argc, RookValue *argv)
     else if (!strcmp(k, "user")) { if (s) snprintf(t->user, sizeof t->user, "%s", s); }
     else if (!strcmp(k, "tagline")) { if (s) snprintf(t->tagline, sizeof t->tagline, "%s", s); }
     else if (!strcmp(k, "preset")) {
-        if (!s || theme_preset(s) != 0) rook_raise(v, "theme(\"preset\"): try \"liquid\", \"crystal\", \"kingolo\", \"classic\" or \"minimal\"");
+        if (!s || theme_preset(s) != 0) rook_raise(v, "theme(\"preset\"): try \"glass\", \"liquid\", \"crystal\", \"kingolo\", \"classic\" or \"minimal\"");
         wall = 1;
     }
     else {

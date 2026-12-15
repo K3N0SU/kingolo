@@ -327,6 +327,16 @@ void linux_chromium_launch(void);
 void linux_foot_launch(void);
 void linux_wine_launch(void);
 void linux_winenotepad_launch(void);
+void linux_code_launch(void);
+void linux_videos_launch(void);
+void linux_steam_launch(void);
+void linux_gamemode_launch(void);
+void linux_minecraft_launch(void);
+void linux_office_launch(void);
+void linux_store_launch(void);
+void linux_discord_launch(void);
+void linux_spotify_launch(void);
+void linux_obs_launch(void);
 #endif
 static const AppDef apps[] = {
     { "terminal", "Terminal", "Shell and Rook REPL", terminal_launch },
@@ -342,6 +352,16 @@ static const AppDef apps[] = {
     { "foot", "Linux Terminal", "Real Linux shell (foot)", linux_foot_launch },
     { "windows", "Windows Apps", "Run Windows programs (.exe) with Wine", linux_wine_launch },
     { "winnotepad", "Windows Notepad", "Notepad, running through Wine", linux_winenotepad_launch },
+    { "code", "Code", "Code editor with Git, debugger and terminal", linux_code_launch },
+    { "videos", "Videos", "Play any video with hardware decoding (mpv)", linux_videos_launch },
+    { "steam", "Steam", "Your game library through Proton", linux_steam_launch },
+    { "gamemode", "Game Mode", "CPU governor boost and FPS overlay for games", linux_gamemode_launch },
+    { "minecraft", "Minecraft", "Java Edition with your Microsoft account (Prism Launcher)", linux_minecraft_launch },
+    { "office", "Microsoft 365", "Word, Excel, PowerPoint, Outlook and Teams", linux_office_launch },
+    { "store", "App Store", "Install thousands of apps from Flathub", linux_store_launch },
+    { "discord", "Discord", "Voice, video and text chat", linux_discord_launch },
+    { "spotify", "Spotify", "Music and podcasts", linux_spotify_launch },
+    { "obs", "OBS Studio", "Record and stream", linux_obs_launch },
 #endif
     { "about", "About", "About this system", about_launch },
 };

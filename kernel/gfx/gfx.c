@@ -113,7 +113,8 @@ void gfx_fill(Canvas *c, Rect r, Color col)
 static inline float rbox_sd(float px, float py, float cx, float cy, float hw, float hh, float r)
 {
     float qx = fabsf(px - cx) - (hw - r), qy = fabsf(py - cy) - (hh - r);
-    float ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0;
+    if (qx <= 0 || qy <= 0) return (qx > qy ? qx : qy) - r;
+    float ox = qx, oy = qy;
     float inside = qx > qy ? qx : qy;
     return sqrtf(ox * ox + oy * oy) + (inside < 0 ? inside : 0) - r;
 }
@@ -171,20 +172,163 @@ void gfx_rrect_hgrad(Canvas *c, Rect r, float radius, Color left, Color right)
     rrect_shaded(c, r, radius, 0, grad_shade, &g);
 }
 
-typedef struct { const Canvas *bd; Color tint; } Glass;
-static Color glass_shade(int x, int y, void *ud)
+typedef struct {
+    int kind;
+    const Canvas *a, *b;
+    Color tint;
+    float frost, sat;
+    uint32_t gen;
+    uint64_t used;
+    Canvas px;
+    uint8_t *ok;
+} Layer;
+
+#define NLAYERS 4
+static Layer layers[NLAYERS];
+static uint32_t backdrop_gen = 1;
+static uint64_t layer_clock;
+
+void gfx_backdrop_changed(void) { backdrop_gen++; }
+
+static Layer *layer_get(int kind, const Canvas *a, const Canvas *b, Color tint, float frost, float sat)
 {
-    Glass *g = ud;
-    uint32_t base = g->bd->px[(size_t)y * g->bd->stride + x];
-    uint32_t mixed = blend(base, g->tint, CA(g->tint));
-    return mixed | 0xFF000000u;
+    Layer *victim = &layers[0];
+    for (int i = 0; i < NLAYERS; i++) {
+        Layer *L = &layers[i];
+        if (L->px.px && L->kind == kind && L->a == a && L->b == b && L->tint == tint && L->frost == frost && L->sat == sat &&
+            L->px.w == a->w && L->px.h == a->h) {
+            if (L->gen != backdrop_gen) { memset(L->ok, 0, (size_t)L->px.h); L->gen = backdrop_gen; }
+            L->used = ++layer_clock;
+            return L;
+        }
+        if (!L->px.px) { victim = L; break; }
+        if (L->used < victim->used) victim = L;
+    }
+    Layer *L = victim;
+    if (!L->px.px || L->px.w != a->w || L->px.h != a->h) {
+        if (L->px.px) { canvas_free(&L->px); free(L->ok); }
+        L->px.w = a->w;
+        L->px.h = a->h;
+        L->px.stride = a->w;
+        L->px.px = malloc((size_t)a->w * (size_t)a->h * 4);
+        L->ok = malloc((size_t)a->h);
+        if (!L->px.px || !L->ok) panic("out of memory for a glass layer");
+        canvas_reset_clip(&L->px);
+    }
+    L->kind = kind;
+    L->a = a;
+    L->b = b;
+    L->tint = tint;
+    L->frost = frost;
+    L->sat = sat;
+    L->gen = backdrop_gen;
+    L->used = ++layer_clock;
+    memset(L->ok, 0, (size_t)a->h);
+    return L;
+}
+
+static uint32_t liquid_flat(const uint32_t *sp, const uint32_t *bp, Color tint, float frost, float sat)
+{
+    float r = (float)(*sp >> 16 & 255), g = (float)(*sp >> 8 & 255), b = (float)(*sp & 255);
+    r += ((float)(*bp >> 16 & 255) - r) * frost;
+    g += ((float)(*bp >> 8 & 255) - g) * frost;
+    b += ((float)(*bp & 255) - b) * frost;
+    if (sat != 1.f) {
+        float lum = r * .299f + g * .587f + b * .114f;
+        r = lum + (r - lum) * sat;
+        g = lum + (g - lum) * sat;
+        b = lum + (b - lum) * sat;
+    }
+    float ta = CA(tint) / 255.f;
+    r += (CR(tint) - r) * ta;
+    g += (CG(tint) - g) * ta;
+    b += (CB(tint) - b) * ta;
+    return RGB((int)CLAMP(r, 0.f, 255.f), (int)CLAMP(g, 0.f, 255.f), (int)CLAMP(b, 0.f, 255.f));
+}
+
+static const uint32_t *layer_row(Layer *L, int y)
+{
+    uint32_t *dst = L->px.px + (size_t)y * L->px.stride;
+    if (L->ok[y]) return dst;
+    const uint32_t *ar = L->a->px + (size_t)y * L->a->stride;
+    int w = L->px.w;
+    if (L->kind == 0) {
+        uint32_t al = CA(L->tint);
+        for (int x = 0; x < w; x++) dst[x] = blend(ar[x], L->tint, al) | 0xFF000000u;
+    } else {
+        const uint32_t *br = L->b->px + (size_t)y * L->b->stride;
+        for (int x = 0; x < w; x++) dst[x] = liquid_flat(ar + x, br + x, L->tint, L->frost, L->sat);
+    }
+    L->ok[y] = 1;
+    return dst;
+}
+
+static void span_tint(uint32_t *dst, const uint32_t *src, int n, Color g, uint32_t ga)
+{
+    if (!ga) { memcpy(dst, src, (size_t)n * 4); return; }
+    uint32_t ia = 255 - ga;
+    uint32_t grb = (g & 0xFF00FF) * ga + 0x800080, gg = (g & 0x00FF00) * ga + 0x008000;
+    for (int i = 0; i < n; i++) {
+        uint32_t d = src[i];
+        dst[i] = 0xFF000000u | (((d & 0xFF00FF) * ia + grb) >> 8 & 0xFF00FF) | (((d & 0x00FF00) * ia + gg) >> 8 & 0x00FF00);
+    }
+}
+
+typedef Color (*EdgeShader)(int x, int y, void *ud);
+
+static void rrect_layer(Canvas *c, Rect r, float radius, Layer *L, int band, EdgeShader edge, void *ud, Color top, Color bottom)
+{
+    Rect cl = clip_of(c, r);
+    if (rect_empty(cl)) return;
+    float rad = CLAMP(radius, 0.f, (float)MIN(r.w, r.h) / 2);
+    float cx = r.x + r.w / 2.f, cy = r.y + r.h / 2.f, hw = r.w / 2.f, hh = r.h / 2.f;
+    int cband = (int)ceilf(rad) + 1;
+    int B = MAX(band, cband);
+    int ix0 = MAX(cl.x, r.x + B), ix1 = MIN(cl.x + cl.w, r.x + r.w - B);
+    for (int y = cl.y; y < cl.y + cl.h; y++) {
+        uint32_t *row = c->px + (size_t)y * c->stride;
+        const uint32_t *lr = layer_row(L, y);
+        float t = (y - r.y) / (float)MAX(1, r.h - 1);
+        Color g = color_lerp(top, bottom, t);
+        uint32_t ga = CA(g);
+        int inner_row = y >= r.y + B && y < r.y + r.h - B;
+        int corner_row = y < r.y + cband || y >= r.y + r.h - cband;
+        int x = cl.x;
+        while (x < cl.x + cl.w) {
+            if (inner_row && x == ix0 && ix1 > ix0) {
+                span_tint(row + x, lr + x, ix1 - x, g, ga);
+                x = ix1;
+                continue;
+            }
+            float cov = 1;
+            if (corner_row && (x < r.x + cband || x >= r.x + r.w - cband)) {
+                float d = rbox_sd(x + .5f, y + .5f, cx, cy, hw, hh, rad);
+                cov = CLAMP(0.5f - d, 0.f, 1.f);
+                if (cov <= 0) { x++; continue; }
+            }
+            uint32_t v = (edge && !inner_row) || (edge && (x < r.x + B || x >= r.x + r.w - B)) ? edge(x, y, ud) | 0xFF000000u : lr[x];
+            if (ga) v = blend(v, g, ga);
+            uint32_t a = (uint32_t)(255 * cov + 0.5f);
+            row[x] = blend(row[x], v, a);
+            x++;
+        }
+    }
+}
+
+void gfx_glass_grad(Canvas *c, Rect r, float radius, const Canvas *backdrop, Color tint, Color top, Color bottom)
+{
+    if (!backdrop || backdrop->w != c->w || backdrop->h != c->h) {
+        gfx_rrect(c, r, radius, tint | 0xFF000000u);
+        gfx_rrect_vgrad(c, r, radius, top, bottom);
+        return;
+    }
+    Layer *L = layer_get(0, backdrop, NULL, tint, 0, 0);
+    rrect_layer(c, r, radius, L, 0, NULL, NULL, top, bottom);
 }
 
 void gfx_glass(Canvas *c, Rect r, float radius, const Canvas *backdrop, Color tint)
 {
-    if (!backdrop || backdrop->w != c->w || backdrop->h != c->h) { gfx_rrect(c, r, radius, tint | 0xFF000000u); return; }
-    Glass g = { backdrop, tint };
-    rrect_shaded(c, r, radius, 0, glass_shade, &g);
+    gfx_glass_grad(c, r, radius, backdrop, tint, 0, 0);
 }
 
 typedef struct {
@@ -268,7 +412,8 @@ void gfx_liquid(Canvas *c, Rect r, float radius, const Canvas *sharp, const Canv
         CLAMP(st->bevel, 1.f, (float)MIN(r.w, r.h) / 2), CLAMP(st->refraction, 0.f, 1.f), CLAMP(st->chroma, 0.f, 1.f),
         CLAMP(st->specular, 0.f, 1.f), CLAMP(st->frost, 0.f, 1.f), CLAMP(st->saturation, 0.f, 3.f), cosf(a), sinf(a),
     };
-    rrect_shaded(c, r, radius, 0, liquid_shade, &L);
+    Layer *ly = layer_get(1, sharp, blurred, tint, L.frost, L.sat);
+    rrect_layer(c, r, radius, ly, (int)ceilf(L.bevel) + 1, liquid_shade, &L, 0, 0);
 }
 
 void gfx_rrect_border(Canvas *c, Rect r, float radius, float width, Color col)

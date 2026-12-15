@@ -33,7 +33,7 @@ static char pw[2][64];
 static int pw_focus = -1;
 static const char *sec_msg;
 static const Color swatches[] = {
-    0xFF8B5CF6, 0xFF6366F1, 0xFF3B82F6, 0xFF06B6D4, 0xFF10B981, 0xFF84CC16, 0xFFF59E0B, 0xFFF97316, 0xFFEF4444, 0xFFEC4899,
+    0xFF0A84FF, 0xFF8B5CF6, 0xFF6366F1, 0xFF06B6D4, 0xFF10B981, 0xFF84CC16, 0xFFF59E0B, 0xFFF97316, 0xFFEF4444, 0xFFEC4899,
 };
 #define NSW (int)ARRAY_LEN(swatches)
 #define SIDE 200
@@ -143,9 +143,9 @@ static int layout(Settings *s, Rect r, Control *c)
     switch (s->section) {
     case 0: {
         ROW("Style preset");
-        int bw = MIN(118, (w - 4 * 8) / 5);
-        for (int i = 0; i < theme_npresets && i < 5; i++)
-            ADD(C_CHOICE, ID_PRESET + i, rect(x + i * (bw + 8), y, bw, 36), theme_preset_names[i], 0);
+        int bw = MIN(118, (w - (theme_npresets - 1) * 8) / theme_npresets);
+        for (int i = 0; i < theme_npresets; i++)
+            ADD(C_CHOICE, ID_PRESET + i, rect(x + i * (bw + 8), y, bw, 36), theme_preset_names[i], i == theme_current_preset);
         y += 46;
         ADD(C_TEXT, 0, rect(x, y, w, 20), "A preset sets the Glass and Layout pages; every value stays adjustable.", 0); y += 34;
         ROW("Accent colour");
@@ -308,7 +308,7 @@ static void draw(Window *w, Canvas *c, Rect r)
 {
     Settings *s = w->state;
     gfx_fill(c, rect(r.x, r.y, SIDE, r.h), RGBA(0, 0, 0, 40));
-    const char *icons[] = { "about", "image", "files", "projects", "calc", "thispc", "script", "settings" };
+    const char *icons[] = { "about", "glass", "layout", "wallpaper", "palette", "display", "scripting", "lock" };
     for (int i = 0; i < NSECT; i++) {
         Rect it = rect(r.x + 12, r.y + 16 + i * 46, SIDE - 24, 40);
         if (i == s->section) gfx_rrect_hgrad(c, it, 10, color_alpha(g_theme.accent, .55f), color_alpha(g_theme.accent2, .2f));

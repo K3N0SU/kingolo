@@ -359,3 +359,76 @@ void plat_reboot(void)
     kprintf("power: rebooting\n");
     exit(KINGOLO_EXIT_REBOOT);
 }
+
+static int read_int_file(const char *path, int *out)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    int ok = fscanf(f, "%d", out) == 1;
+    fclose(f);
+    return ok ? 0 : -1;
+}
+
+int plat_battery(int *percent, int *charging)
+{
+    DIR *d = opendir("/sys/class/power_supply");
+    if (!d) return 0;
+    struct dirent *e;
+    int found = 0;
+    char p[320], type[32];
+    while ((e = readdir(d)) && !found) {
+        if (e->d_name[0] == '.') continue;
+        snprintf(p, sizeof p, "/sys/class/power_supply/%s/type", e->d_name);
+        FILE *f = fopen(p, "r");
+        if (!f) continue;
+        type[0] = 0;
+        if (!fgets(type, sizeof type, f)) type[0] = 0;
+        fclose(f);
+        if (strncmp(type, "Battery", 7)) continue;
+        snprintf(p, sizeof p, "/sys/class/power_supply/%s/scope", e->d_name);
+        f = fopen(p, "r");
+        if (f) {
+            char sc[16] = "";
+            if (fgets(sc, sizeof sc, f) && !strncmp(sc, "Device", 6)) { fclose(f); continue; }
+            fclose(f);
+        }
+        snprintf(p, sizeof p, "/sys/class/power_supply/%s/capacity", e->d_name);
+        if (read_int_file(p, percent)) continue;
+        snprintf(p, sizeof p, "/sys/class/power_supply/%s/status", e->d_name);
+        f = fopen(p, "r");
+        char st[32] = "";
+        if (f) { if (!fgets(st, sizeof st, f)) st[0] = 0; fclose(f); }
+        *charging = !strncmp(st, "Charging", 8) || !strncmp(st, "Full", 4);
+        found = 1;
+    }
+    closedir(d);
+    return found;
+}
+
+int plat_network(char *name, int cap)
+{
+    DIR *d = opendir("/sys/class/net");
+    if (!d) return 0;
+    struct dirent *e;
+    int kind = 0;
+    char p[320], st[16];
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.' || !strcmp(e->d_name, "lo")) continue;
+        snprintf(p, sizeof p, "/sys/class/net/%s/operstate", e->d_name);
+        FILE *f = fopen(p, "r");
+        if (!f) continue;
+        st[0] = 0;
+        if (!fgets(st, sizeof st, f)) st[0] = 0;
+        fclose(f);
+        if (strncmp(st, "up", 2)) continue;
+        snprintf(p, sizeof p, "/sys/class/net/%s/wireless", e->d_name);
+        struct stat sb;
+        int wifi = stat(p, &sb) == 0;
+        if (wifi || !kind) {
+            kind = wifi ? 2 : 1;
+            snprintf(name, (size_t)cap, "%s", wifi ? "Wi-Fi" : "Ethernet");
+        }
+    }
+    closedir(d);
+    return kind;
+}

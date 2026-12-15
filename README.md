@@ -7,6 +7,15 @@ A desktop operating system for x86-64 PCs, written from scratch in C. Almost eve
 
 ![Kingolo desktop](docs/desktop.png)
 
+## Download
+
+Grab the latest build from the [Releases page](https://github.com/K3N0SU/kingolo/releases):
+
+- `kingolo-<version>-uefi.zip` is the bare-metal edition. Unzip it onto a FAT32 USB stick and boot from it.
+- `kingolo-linux-<version>.img.zst` is Kingolo Linux. Write it to a USB stick with [balenaEtcher](https://etcher.balena.io/) or Rufus (both read `.zst` directly) and boot from it.
+
+Secure Boot has to be off for both.
+
 ## What is in it
 
 **Boot and kernel**
@@ -20,6 +29,7 @@ A desktop operating system for x86-64 PCs, written from scratch in C. Almost eve
 - CMOS clock.
 - CPU temperature: Intel digital thermal sensor, AMD SMN.
 - Intel e1000 network card.
+- virtio-gpu with up to four heads, and one virtio tablet per head, on a virtio 1.0 PCI transport written for Kingolo. Each monitor is its own screen.
 
 **Networking**
 - PCI enumeration and an IPv4 stack: ARP, ICMP, UDP, DHCP, DNS, and a TCP client with retransmission.
@@ -38,19 +48,24 @@ A desktop operating system for x86-64 PCs, written from scratch in C. Almost eve
 - Text is rendered from Inter glyph atlases baked at build time.
 - A damage-tracked compositor draws into a back buffer and copies only what changed.
 - The framebuffer is remapped write-combining through the PAT.
+- Glass is drawn from a cached, lazily filled backdrop layer, and window areas hidden behind other windows are skipped. A full Liquid Glass frame with three windows open takes 6.6 ms at 1080p in QEMU (it was 24 ms before), and dragging a window takes about 2 ms. The `bench` terminal command measures it on your machine.
 
 **Wallpapers**
-- Three procedural styles: a night landscape (mountain, ring, forest, lake reflection), aurora, and gradients.
+- Four procedural styles: Flow (the default, layered colour ribbons), a night landscape (mountain, ring, forest, lake reflection), aurora, and gradients.
 - Your own photos as PNG, JPEG or BMP. The decoders, including inflate and a baseline JPEG decoder, are part of the kernel.
 - Every element of the landscape can be switched off, resized, moved or recoloured.
 
 **Desktop**
-- Windows that move, resize, maximise and minimise.
+- Liquid Glass by default: frosted, refractive windows, a transparent menu bar, traffic-light buttons and a magnifying pill dock. Five other presets (Kingolo, Liquid, Crystal, Classic, Minimal) are one click away in Settings.
+- Windows that move, resize, snap, maximise and minimise.
+- Several monitors: each one is a separate screen, new windows open on the screen under the pointer, and maximise and snapping work per screen.
+- Four virtual desktops.
 - A dock, a start menu, a control centre, and Ctrl+K search that also evaluates expressions.
-- A right-click menu, notifications, and desktop widgets.
+- A right-click menu, notifications, and optional desktop widgets.
+- The menu bar shows only what is real: a Wi-Fi or Ethernet icon for the connection you actually have, and a battery only on machines that have one.
 
 **Apps**
-- Terminal, Files, Settings, Monitor (including CPU temperature), Notes, Calculator, Web, Snake, About.
+- Terminal, Files, Settings, Monitor (including CPU temperature), Notes, Calculator, Web, About, and a Snake game.
 
 **Rook**
 - An embedded scripting language with closures, lists, maps and a garbage collector. It is a separate project, vendored here.
@@ -80,6 +95,42 @@ Kingolo Linux puts the Kingolo desktop on top of an Alpine Linux base. The deskt
   - Root login is locked, and dmesg, kernel pointers and ptrace are restricted.
 - **Underneath**: CPU temperature comes from hwmon (coretemp, k10temp, zenpower) or a thermal zone. Settings are saved to `~/.config/kingolo`. Your `~/Pictures` show up in the wallpaper picker.
 - **Power**: Shutdown and Restart in the Start menu really power off and reboot.
+- **Monitors**: every connected output becomes a screen. The desktop is uploaded to the GPU one damaged rectangle at a time, and a fullscreen app (a game or a video) is drawn by the GPU straight to its monitor, skipping Kingolo's own compositing.
+- **Graphics**: on real GPUs (Intel, AMD, NVIDIA) the compositor uses OpenGL ES; in virtual machines it uses pixman. Chromium gets hardware video decoding on real GPUs.
+- **Audio**: PipeWire, with PulseAudio compatibility for apps that expect it.
+
+### Apps in the dock
+
+| App | What it is |
+|---|---|
+| Chromium | Full browser |
+| Terminal | Kingolo's terminal, and foot for a real Linux shell |
+| Code | Code - OSS (the open-source build of VS Code) |
+| App Store | GNOME Software with Flathub, for thousands more apps |
+| Steam | Steam from Flathub, installed the first time you open it |
+| Minecraft | Prism Launcher from Flathub: sign in with your Microsoft account and play Java Edition |
+| Microsoft 365 | Word, Excel, PowerPoint, Outlook and Teams as a web app window |
+| Videos | mpv with hardware decoding; it plays almost any file or a YouTube link |
+| Windows Apps | Wine's file manager, for `.exe` files |
+
+Discord, Spotify and OBS Studio are in the Start menu and install from Flathub the first time. Apps that come from Flathub show a terminal window while they download once; after that they start directly.
+
+### For developers
+
+git, GCC, Clang, CMake, Meson, Ninja, GDB, Python, Node.js and npm, Go, Rust and Cargo, Neovim and Docker are preinstalled, along with Code - OSS.
+
+### For gaming
+
+Vulkan and Mesa drivers, Xwayland, GameMode and MangoHud are preinstalled, plus firmware for AMD, Intel and NVIDIA GPUs. Steam comes from Flathub. **Game Mode** in the Start menu switches the CPU governor to performance.
+
+### Security
+
+- The desktop runs as an ordinary user with no passwordless root access.
+- An nftables firewall drops all incoming connections except replies to your own traffic.
+- Kernel hardening through sysctl: kernel pointers hidden, unprivileged BPF off, ptrace restricted, protected links, FIFOs and regular files, SYN cookies, source routing and redirects off.
+- `/proc` hides other users' processes, and `/dev/shm` cannot run programs.
+- Alpine packages and Flatpak apps update daily.
+- Chromium keeps its renderer sandbox.
 
 ### Windows programs
 
@@ -112,6 +163,9 @@ It boots as one UEFI disk image, with a unified kernel image (kernel, initramfs 
 | Win+A | Control centre |
 | Win+X | Power options |
 | Win+L | Lock |
+| Ctrl+Win+Left, Ctrl+Win+Right | Previous / next virtual desktop |
+| Ctrl+Win+1 ... Ctrl+Win+4 | Go to that desktop |
+| Ctrl+Win+Shift+Left/Right/1-4 | Move the window to another desktop |
 | Ctrl+Shift+Esc | Monitor (task manager) |
 
 Your own shortcuts can be added with `bind()` in `shell.rk`.
@@ -184,6 +238,9 @@ You need a MinGW-w64 or other x86-64 GCC, Python 3, and QEMU with OVMF to run it
 ```
 python build.py          # builds build/esp/EFI/BOOT/BOOTX64.EFI
 python build.py run      # boots it in QEMU
+python build.py run --screens 2   # with two monitors
+python tools/qa_dual.py  # headless two-monitor test with a screenshot per monitor
+python tools/qa_bench.py # frame-time benchmark
 python tools/qa.py       # headless boot that clicks through the desktop and saves screenshots
 ```
 
@@ -224,7 +281,7 @@ The bare-metal edition also lacks:
 
 Kingolo Linux gets all of these from Linux.
 
-Kingolo Linux draws with the CPU (pixman), not the GPU. It is smooth for desktop use, but 3D games (Direct3D through Wine, or native) need the GPU path, which is planned.
+Microsoft 365 runs as the web version; the desktop Office apps are Windows-only and do not run well under Wine. Minecraft Bedrock Edition has no Linux version; Java Edition works through Prism Launcher.
 
 ## License
 

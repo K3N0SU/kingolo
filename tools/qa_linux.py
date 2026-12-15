@@ -33,7 +33,8 @@ class LinuxVM(qa.VM):
                "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
                "-drive", f"if=pflash,format=raw,file={vars_copy}",
                "-drive", f"if=virtio,format=raw,file={IMG}",
-               "-device", "VGA,xres=1920,yres=1080,vgamem_mb=64",
+               *(["-device", "VGA,xres=1920,yres=1080,vgamem_mb=64"] if int(os.environ.get("KINGOLO_SCREENS", "1")) < 2 else
+                 ["-vga", "none", "-device", f"virtio-vga,id=video0,max_outputs={os.environ['KINGOLO_SCREENS']},xres=1920,yres=1080"]),
                "-device", "qemu-xhci", "-device", "usb-tablet", "-device", "usb-kbd",
                "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0,romfile=",
                "-serial", f"file:{LOG}", "-qmp", "tcp:127.0.0.1:4445,server,nowait",

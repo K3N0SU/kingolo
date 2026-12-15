@@ -280,6 +280,48 @@ static void render_aurora(Canvas *c, Color accent)
     }
 }
 
+static void render_flow(Canvas *c, Color accent)
+{
+    int W = c->w, H = c->h;
+    (void)accent;
+    static const uint32_t ribbon[][2] = {
+        { 0x6FB4FF, 0x2C5FD8 }, { 0x3C7CF2, 0x1A2F9A }, { 0xFFB077, 0xE0563A }, { 0xC66BE0, 0x5A2CA8 }, { 0x2A49C8, 0x0C1450 },
+    };
+    const int NR = 5;
+    float *crest = malloc(sizeof(float) * (size_t)W * NR);
+    if (!crest) return;
+    for (int i = 0; i < NR; i++) {
+        float base = 0.30f + 0.14f * i, amp = 0.07f + 0.018f * i, f1 = 1.6f + 0.55f * i, f2 = 3.9f - 0.4f * i, ph = 1.7f * i + 0.6f;
+        for (int x = 0; x < W; x++) {
+            float fx = (float)x / W;
+            float y = base + amp * sinf(fx * f1 * 3.14159f + ph) + amp * 0.45f * sinf(fx * f2 * 3.14159f - ph * 0.7f) - 0.10f * fx * (i & 1 ? -1 : 1);
+            crest[i * W + x] = y * H;
+        }
+    }
+    for (int y = 0; y < H; y++) {
+        uint32_t *row = c->px + (size_t)y * c->stride;
+        float fy = (float)y / H;
+        for (int x = 0; x < W; x++) {
+            float fx = (float)x / W;
+            Color col = mix(RGB(14, 42, 112), RGB(70, 140, 235), CLAMP(fy * 1.6f + fx * 0.25f, 0.f, 1.f));
+            for (int i = 0; i < NR; i++) {
+                float d = y - crest[i * W + x];
+                if (d < -1) continue;
+                float cov = CLAMP(d + 0.5f, 0.f, 1.f);
+                float depth = CLAMP(d / (H * 0.28f), 0.f, 1.f);
+                Color rc = mix(RGB(ribbon[i][0] >> 16, ribbon[i][0] >> 8 & 255, ribbon[i][0] & 255), RGB(ribbon[i][1] >> 16, ribbon[i][1] >> 8 & 255, ribbon[i][1] & 255), powf(depth, 0.7f));
+                float sheen = expf(-d / (H * 0.012f)) * 0.55f + expf(-d / (H * 0.07f)) * 0.12f;
+                rc = mix(rc, RGB(255, 255, 255), CLAMP(sheen, 0.f, 0.8f));
+                float shade = 0.5f + 0.5f * sinf(fx * 9.0f + i * 1.3f + d * 0.004f);
+                rc = mix(rc, RGB(0, 0, 0), 0.10f * shade * depth);
+                col = mix(col, rc, cov);
+            }
+            row[x] = col;
+        }
+    }
+    free(crest);
+}
+
 static void render_gradient(Canvas *c, Color accent, const WallParams *P)
 {
     Color a = pick(P->grad_a, tone(RGB(12, 8, 30), accent, 0.2f));
@@ -372,7 +414,7 @@ static int render_image(Canvas *c, const WallParams *P)
 void wall_defaults(WallParams *p)
 {
     memset(p, 0, sizeof *p);
-    strcpy(p->style, "peak");
+    strcpy(p->style, "flow");
     p->seed = 7;
     p->tint = 1;
     p->ring = p->ranges = p->mountain = p->forest = p->lake = 1;
@@ -456,6 +498,7 @@ void wallpaper_render(Canvas *c, const WallParams *p, Color accent)
         style = "peak";
     }
     if (!strcmp(style, "aurora")) render_aurora(c, accent);
+    else if (!strcmp(style, "flow")) render_flow(c, accent);
     else if (!strcmp(style, "gradient") || !strcmp(style, "solid")) render_gradient(c, accent, p);
     else if (strcmp(style, "image")) render_peak(c, accent, p);
     post(c, p);

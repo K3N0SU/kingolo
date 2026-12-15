@@ -48,6 +48,8 @@ typedef struct {
     float saturation;
     float light_deg;
 } LiquidStyle;
+void gfx_glass_grad(Canvas *c, Rect r, float radius, const Canvas *backdrop, Color tint, Color top, Color bottom);
+void gfx_backdrop_changed(void);
 void gfx_liquid(Canvas *c, Rect r, float radius, const Canvas *sharp, const Canvas *blurred, Color tint, const LiquidStyle *st);
 void gfx_shadow(Canvas *c, Rect r, float radius, float spread, Color col);
 void gfx_circle(Canvas *c, float cx, float cy, float rad, Color col);
