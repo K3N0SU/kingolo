@@ -1,0 +1,11 @@
+Welcome to Kingolo.
+
+Things to try:
+  Ctrl+K            search apps and files, or type =6*7 to evaluate Rook
+  Right-click       desktop menu: new note, next wallpaper, edit config
+  Ctrl+Alt+P        cycle the accent palette (defined in /config/shell.rk)
+  Super             start menu
+  Alt+Tab, Alt+F4   switch and close windows
+
+The whole desktop is configured by /config/shell.rk. Open it in Notes,
+change something, and press Ctrl+S: it reloads instantly.

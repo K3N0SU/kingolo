@@ -1,0 +1,5 @@
+{
+  "browser": { "custom_chrome_frame": false, "show_home_button": true },
+  "distribution": { "skip_first_run_ui": true, "import_bookmarks": false, "make_chrome_default": false },
+  "first_run_tabs": [ "about:blank" ]
+}

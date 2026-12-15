@@ -1,0 +1,2 @@
+widget("Clock", fn() { return now(); });
+notify("Widget added", "Clock is on the desktop now");

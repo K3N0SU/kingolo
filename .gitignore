@@ -1,0 +1,5 @@
+build/
+__pycache__/
+*.pyc
+linux/scripts/q.sh
+linux/scripts/smoke*.sh

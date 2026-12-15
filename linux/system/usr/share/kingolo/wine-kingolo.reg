@@ -1,0 +1,18 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_CURRENT_USER\Control Panel\Colors]
+"ActiveTitle"="67 56 202"
+"GradientActiveTitle"="124 58 237"
+"TitleText"="255 255 255"
+"InactiveTitle"="45 42 78"
+"GradientInactiveTitle"="62 58 105"
+"InactiveTitleText"="196 192 224"
+"ActiveBorder"="49 46 92"
+"InactiveBorder"="38 36 66"
+"Hilight"="124 58 237"
+"HilightText"="255 255 255"
+"MenuHilight"="124 58 237"
+"HotTrackingColor"="109 40 217"
+
+[HKEY_CURRENT_USER\Software\Wine\Drivers]
+"Graphics"="wayland"

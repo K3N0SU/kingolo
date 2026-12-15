@@ -1,0 +1,5 @@
+::sysinit:/etc/kingolo/boot.sh
+::respawn:/etc/kingolo/session.sh
+tty2::respawn:/sbin/getty 38400 tty2
+::ctrlaltdel:/sbin/reboot
+::shutdown:/etc/kingolo/stop.sh
